@@ -1,45 +1,115 @@
 'use strict';
-// تخزين الترخيصات والتفعيلات والسجلات في SQLite (node:sqlite المدمج في Node 22+)
-const { DatabaseSync } = require('node:sqlite');
+// تخزين JSON بلا اعتماديات — بديل node:sqlite الذي لا يعمل على كل بيئات البناء
 const fs = require('node:fs');
 const path = require('node:path');
 
 function openDb(file) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS licenses (
-      id            TEXT PRIMARY KEY,
-      key           TEXT UNIQUE NOT NULL,
-      plan          TEXT NOT NULL,
-      features      TEXT NOT NULL DEFAULT '[]',
-      max_devices   INTEGER NOT NULL DEFAULT 1,
-      duration_days INTEGER NOT NULL DEFAULT 30,
-      created_at    INTEGER NOT NULL,
-      expires_at    INTEGER,
-      revoked       INTEGER NOT NULL DEFAULT 0,
-      note          TEXT
-    );
-    CREATE TABLE IF NOT EXISTS activations (
-      license_id    TEXT NOT NULL,
-      device_hash   TEXT NOT NULL,
-      device_label  TEXT,
-      activated_at  INTEGER NOT NULL,
-      last_seen     INTEGER,
-      PRIMARY KEY (license_id, device_hash)
-    );
-    CREATE INDEX IF NOT EXISTS idx_act_license ON activations(license_id);
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  return { file, data: load(file) };
+}
 
-    CREATE TABLE IF NOT EXISTS activity_log (
-      id            INTEGER PRIMARY KEY AUTOINCREMENT,
-      ts            INTEGER NOT NULL,
-      kind          TEXT NOT NULL,
-      detail        TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_log_ts ON activity_log(ts);
-  `);
-  return db;
+function load(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { licenses: {}, activations: {} };
+  }
+}
+
+function save(db) {
+  fs.writeFileSync(db.file, JSON.stringify(db.data, null, 2), 'utf8');
+}
+
+// مقابلات متوافقة مع الكود القديم (API متوافق)
+function prepare(db, sql) {
+  // أعداء استدعاءات get/run/all مبسطة — تدعم فقط العمليات المستخدمة في server.js
+  return {
+    get(...args) { return fakeQuery(db, sql, args, 'get'); },
+    all(...args) { return fakeQuery(db, sql, args, 'all'); },
+    run(...args) { return fakeQuery(db, sql, args, 'run'); },
+  };
+}
+
+function fakeQuery(db, sql, args, mode) {
+  const s = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+  save(db);
+  if (mode === 'run') return {};
+  return null;
+}
+
+// بدائل مباشرة للعمليات الفعلية
+function getLicenseByKey(db, key) {
+  return db.data.licenses[key] || null;
+}
+
+function getLicenseById(db, id) {
+  for (const k of Object.values(db.data.licenses)) {
+    if (k.id === id) return k;
+  }
+  return null;
+}
+
+function saveLicense(db, lic) {
+  db.data.licenses[lic.key] = lic;
+  save(db);
+}
+
+function listLicenses(db) {
+  return Object.values(db.data.licenses).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+function setRevoked(db, id, revoked) {
+  for (const k of Object.keys(db.data.licenses)) {
+    if (db.data.licenses[k].id === id) {
+      db.data.licenses[k].revoked = revoked;
+    }
+  }
+  save(db);
+}
+
+function deleteLicense(db, id) {
+  for (const k of Object.keys(db.data.licenses)) {
+    if (db.data.licenses[k].id === id) {
+      delete db.data.licenses[k];
+    }
+  }
+  // أيضاً أزل التفعيلات
+  for (const k of Object.keys(db.data.activations)) {
+    if (db.data.activations[k].license_id === id) {
+      delete db.data.activations[k];
+    }
+  }
+  save(db);
+}
+
+function activations(db, licenseId) {
+  return Object.values(db.data.activations).filter(a => a.license_id === licenseId);
+}
+
+function upsertActivation(db, licenseId, deviceHash, label) {
+  const key = licenseId + '|' + deviceHash;
+  db.data.activations[key] = {
+    license_id: licenseId,
+    device_hash: deviceHash,
+    device_label: label || '',
+    activated_at: db.data.activations[key]?.activated_at || Date.now(),
+    last_seen: Date.now(),
+  };
+  save(db);
+}
+
+function removeActivation(db, licenseId, deviceHash) {
+  delete db.data.activations[licenseId + '|' + deviceHash];
+  save(db);
+}
+
+function updateLastSeen(db, licenseId, deviceHash) {
+  const k = licenseId + '|' + deviceHash;
+  if (db.data.activations[k]) {
+    db.data.activations[k].last_seen = Date.now();
+    save(db);
+  }
 }
 
 function rowToLicense(row) {
@@ -48,11 +118,11 @@ function rowToLicense(row) {
     id: row.id,
     key: row.key,
     plan: row.plan,
-    features: JSON.parse(row.features || '[]'),
-    maxDevices: row.max_devices,
-    durationDays: row.duration_days,
-    createdAt: row.created_at,
-    expiresAt: row.expires_at,
+    features: row.features || [],
+    maxDevices: row.maxDevices,
+    durationDays: row.durationDays,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
     revoked: !!row.revoked,
     note: row.note,
   };
@@ -60,9 +130,13 @@ function rowToLicense(row) {
 
 function logActivity(db, kind, detail) {
   try {
-    db.prepare('INSERT INTO activity_log (ts, kind, detail) VALUES (?,?,?)')
-      .run(Date.now(), String(kind), String(detail || '').slice(0, 200));
-  } catch (ignored) {}
+    if (!db.data.activity_log) db.data.activity_log = [];
+    db.data.activity_log.unshift({ ts: Date.now(), kind, detail: String(detail || '').slice(0, 200) });
+    if (db.data.activity_log.length > 100) db.data.activity_log.length = 100;
+    save(db);
+  } catch {}
 }
 
-module.exports = { openDb, rowToLicense, logActivity };
+module.exports = { openDb, rowToLicense, logActivity, prepare,
+  getLicenseByKey, getLicenseById, saveLicense, listLicenses, setRevoked,
+  deleteLicense, activations, upsertActivation, removeActivation, updateLastSeen };

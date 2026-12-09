@@ -1,1 +1,1 @@
-{"name":"saned-license","version":"1.0.0","main":"src/server.js","engines":{"node":">=22.5"},"scripts":{"start":"node --experimental-sqlite src/server.js"}}
+{"name":"saned-license","version":"1.0.0","main":"src/server.js","engines":{"node":">=18"},"scripts":{"start":"node src/server.js"}}
