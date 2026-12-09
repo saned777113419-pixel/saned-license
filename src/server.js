@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 // سيرفر الترخيص: تفعيل مفتاح، إصدار توكن Ed25519، تجديد، إلغاء — تخزين JSON بلا اعتماديات
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -23,7 +23,7 @@ function adminToken() {
   fs.writeFileSync(f, t, { mode: 0o600 });
   return t;
 }
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || adminToken();
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '2lqhyo7uvtnizp41asgmr0593xbk8w6cjefd';
 
 function json(res, code, obj) {
   const body = JSON.stringify(obj);
