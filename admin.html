@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>لوحة تحكم SanedPro</title>
+<style>
+  :root {
+    --bg:#0f1115; --card:#171a21; --border:#262b36; --txt:#e6e9ef;
+    --muted:#8b93a3; --acc:#2ecc71; --danger:#e74c3c; --blue:#3498db;
+    --warn:#f39c12; --purple:#9b59b6;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Segoe UI', Tahoma, Arial, sans-serif; background:var(--bg); color:var(--txt); }
+
+  header {
+    padding:16px 24px; border-bottom:1px solid var(--border);
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  }
+  header h1 { font-size:20px; margin:0; }
+  .badge { background:var(--acc); color:#000; padding:2px 10px; border-radius:10px; font-size:12px; font-weight:700; }
+  .badge.dv { background:var(--purple); }
+  .conn { margin-right:auto; font-size:12px; color:var(--muted); }
+  .conn.ok { color:var(--acc); }
+  .conn.err { color:var(--danger); }
+
+  /* tabs */
+  .tabs { display:flex; gap:4px; padding:0 24px; border-bottom:1px solid var(--border); }
+  .tab {
+    cursor:pointer; padding:12px 20px; font-size:14px; color:var(--muted);
+    border:0; background:transparent; font-family:inherit; font-weight:600;
+    border-bottom:3px solid transparent; border-radius:8px 8px 0 0;
+  }
+  .tab:hover { color:var(--txt); }
+  .tab.on { color:var(--txt); border-bottom-color:var(--acc); }
+
+  main { max-width:1100px; margin:0 auto; padding:24px; display:none; }
+  main.on { display:grid; gap:20px; }
+
+  /* dashboard */
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:14px; }
+  .stat {
+    background:var(--card); border:1px solid var(--border); border-radius:12px;
+    padding:18px; text-align:center;
+  }
+  .stat .v { font-size:32px; font-weight:700; margin:4px 0; }
+  .stat .l { font-size:12px; color:var(--muted); }
+  .stat.acc .v { color:var(--acc); }
+  .stat.dgr .v { color:var(--danger); }
+  .stat.bl .v { color:var(--blue); }
+  .stat.wr .v { color:var(--warn); }
+
+  /* cards */
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
+  .card h2 { margin:0 0 12px; font-size:15px; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+
+  /* form */
+  input, select, textarea {
+    background:#0b0d11; border:1px solid var(--border); color:var(--txt);
+    border-radius:8px; padding:9px 12px; font-family:inherit;
+  }
+  input:focus, select:focus, textarea:focus { outline:none; border-color:var(--blue); }
+  input.grow { flex:1; min-width:180px; }
+  label.ck { display:flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; }
+  label.ck input { accent-color: var(--acc); }
+
+  /* buttons */
+  button { cursor:pointer; border:0; border-radius:8px; padding:9px 16px; font-family:inherit; font-weight:600; }
+  .primary { background:var(--blue); color:#fff; }
+  .ok { background:var(--acc); color:#000; }
+  .danger { background:var(--danger); color:#fff; }
+  .warn { background:var(--warn); color:#000; }
+  .ghost { background:transparent; color:var(--muted); border:1px solid var(--border); }
+  .sm { padding:5px 10px; font-size:12px; border-radius:6px; }
+
+  /* table */
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:right; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  code { background:#0b0d11; padding:2px 6px; border-radius:6px; font-size:12px; }
+  .revoked { color:var(--danger); font-weight:700; }
+  .active { color:var(--acc); font-weight:700; }
+  .exp-soon { color:var(--warn); font-weight:700; }
+  .muted { color:var(--muted); font-size:12px; }
+
+  #msg { min-height:20px; font-size:13px; }
+
+  /* toast */
+  #toast {
+    position:fixed; bottom:24px; left:50%; transform:translateX(-50%);
+    background:var(--acc); color:#000; padding:10px 22px; border-radius:10px;
+    font-weight:700; font-size:14px; z-index:99;
+    opacity:0; transition:opacity .25s; pointer-events:none;
+    max-width:90vw; text-align:center;
+  }
+  #toast.show { opacity:1; }
+  #toast.err { background:var(--danger); color:#fff; }
+
+  /* devices modal */
+  .modal-bg {
+    position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:50;
+    display:none; align-items:center; justify-content:center;
+  }
+  .modal-bg.on { display:flex; }
+  .modal {
+    background:var(--card); border:1px solid var(--border); border-radius:14px;
+    padding:22px; width:min(600px, 92vw); max-height:80vh; overflow-y:auto;
+  }
+  .modal h3 { margin:0 0 14px; font-size:16px; }
+  .dev-row {
+    display:flex; justify-content:space-between; align-items:center;
+    background:#0b0d11; border-radius:8px; padding:10px 12px; margin-bottom:8px;
+  }
+  .dev-info { font-size:12px; }
+  .dev-info code { color:var(--acc); }
+
+  /* log list */
+  .log-item {
+    display:flex; gap:12px; align-items:flex-start;
+    background:#0b0d11; border-radius:8px; padding:8px 12px; margin-bottom:6px; font-size:12px;
+  }
+  .log-item .t { color:var(--muted); min-width:140px; }
+  .log-item .k { font-weight:700; min-width:80px; }
+  .log-item .k.activate { color:var(--acc); }
+  .log-item .k.refresh { color:var(--blue); }
+  .log-item .k.revoke { color:var(--danger); }
+  .log-item .k.unrevoke { color:var(--warn); }
+  .log-item .k.create { color:var(--purple); }
+  .log-item .k.delete { color:var(--danger); }
+  .log-item .k.undevice { color:var(--warn); }
+  .log-item .k.edit { color:var(--blue); }
+
+  /* plan badges */
+  .plan { padding:2px 8px; border-radius:8px; font-size:11px; font-weight:700; }
+  .plan.basic { background:#2c3e50; }
+  .plan.pro { background:#8e44ad; }
+  .plan.vip { background:#d4ac0d; color:#000; }
+
+  /* search */
+  .search-bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .search-bar input { min-width:220px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>لوحة تحكم SanedPro</h1>
+  <span class="badge">الترخيص</span>
+  <span class="badge dv">v2.0</span>
+  <span class="conn" id="conn">●</span>
+</header>
+
+<div class="tabs">
+  <button class="tab on" data-tab="dash">📊 لوحة المعلومات</button>
+  <button class="tab" data-tab="licenses">🔑 المفاتيح</button>
+  <button class="tab" data-tab="devices">📱 الأجهزة</button>
+  <button class="tab" data-tab="log">📜 السجل</button>
+  <button class="tab" data-tab="token">🔐 الرمز</button>
+</div>
+
+<!-- ===== لوحة المعلومات ===== -->
+<main id="m-dash" class="on">
+  <div class="stats">
+    <div class="stat acc"><div class="v" id="s-total">–</div><div class="l">مفاتيح إجمالاً</div></div>
+    <div class="stat bl"><div class="v" id="s-active">–</div><div class="l">مفاتيح فعّالة</div></div>
+    <div class="stat dgr"><div class="v" id="s-revoked">–</div><div class="l">مفاتيح ملغاة</div></div>
+    <div class="stat wr"><div class="v" id="s-expiring">–</div><div class="l">تنتهي خلال 7 أيام</div></div>
+    <div class="stat"><div class="v" id="s-devices">–</div><div class="l">أجهزة مرتبطة</div></div>
+  </div>
+  <div class="card">
+    <h2>آخر الأحداث</h2>
+    <div id="dash-recent"></div>
+  </div>
+</main>
+
+<!-- ===== المفاتيح ===== -->
+<main id="m-licenses">
+  <section class="card">
+    <h2>إنشاء مفتاح جديد</h2>
+    <div class="row">
+      <select id="plan">
+        <option value="basic">Basic</option>
+        <option value="pro" selected>Pro</option>
+        <option value="vip">VIP</option>
+      </select>
+      <input id="days" type="number" value="30" min="0" style="width:100px" title="المدة بالأيام (0 = دائم)">
+      <label class="ck"><input type="checkbox" id="unlimited"> دائم (بلا انتهاء)</label>
+      <input id="devices" type="number" value="1" min="1" style="width:90px" title="عدد الأجهزة المسموح بها">
+      <input id="features" class="grow" placeholder="الميزات (مفصولة بفواصل): accept,reject,speech">
+      <input id="note" class="grow" placeholder="ملاحظة (اسم العميل...)">
+      <button class="ok" onclick="createLicense()">إنشاء المفتاح</button>
+    </div>
+    <div class="muted" style="margin-top:8px">أدوات سريعة: <button class="ghost sm" onclick="quickCreate('pro',30)">Pro-شهر</button> <button class="ghost sm" onclick="quickCreate('pro',90)">Pro-3أشهر</button> <button class="ghost sm" onclick="quickCreate('vip',0)">VIP-دائم</button></div>
+  </section>
+
+  <section class="card">
+    <h2>المفاتيح (<span id="lic-count">–</span>)</h2>
+    <div class="search-bar">
+      <input id="lic-search" placeholder="🔍 ابحث بالمفتاح / الخطة / الملاحظة / الحالة" oninput="renderLic()">
+      <select id="lic-filter" onchange="renderLic()">
+        <option value="">كل الحالات</option>
+        <option value="active">فعّال فقط</option>
+        <option value="revoked">ملغى فقط</option>
+        <option value="expiring">ينتهي قريباً</option>
+      </select>
+      <button class="ghost sm" onclick="loadAll()">🔄 تحديث</button>
+    </div>
+    <table>
+      <thead><tr><th>المفتاح</th><th>الخطة</th><th>الأجهزة</th><th>ينتهي</th><th>الحالة</th><th>ملاحظة</th><th>إجراءات</th></tr></thead>
+      <tbody id="lic-rows"><tr><td colspan="7" class="muted">أدخل رمز الإدارة من تبويب الرمز ثم اضغط تحديث.</td></tr></tbody>
+    </table>
+  </section>
+</main>
+
+<!-- ===== الأجهزة ===== -->
+<main id="m-devices">
+  <section class="card">
+    <h2>الأجهزة المرتبطة (<span id="dev-count">–</span>)</h2>
+    <div class="search-bar">
+      <input id="dev-search" placeholder="🔍 ابحث باسم الجهاز أو المعرّف" oninput="renderDev()">
+      <button class="ghost sm" onclick="loadAll()">🔄 تحديث</button>
+    </div>
+    <table>
+      <thead><tr><th>اسم الجهاز</th><th>المعرّف المجزّأ</th><th>المفتاح المرتبط</th><th>آخر اتصال</th><th>إجراء</th></tr></thead>
+      <tbody id="dev-rows"></tbody>
+    </table>
+  </section>
+</main>
+
+<!-- ===== السجل ===== -->
+<main id="m-log">
+  <section class="card">
+    <h2>سجل النشاط (آخر 100 حدث)</h2>
+    <button class="ghost sm" onclick="loadLog()">🔄 تحديث</button>
+    <div id="log-list" style="margin-top:12px">
+      <div class="muted">لا يوجد سجل بعد.</div>
+    </div>
+  </section>
+</main>
+
+<!-- ===== الرمز ===== -->
+<main id="m-token">
+  <section class="card">
+    <h2>مفتاح الإدارة (Admin Token)</h2>
+    <div class="row">
+      <input id="token2" class="grow" type="password" placeholder="الصق رمز الإدارة من data\admin_token.txt">
+      <button class="primary" onclick="saveToken()">حفظ</button>
+      <button class="ghost" onclick="loadAll()">تحديث الكل</button>
+    </div>
+    <div class="muted" style="margin-top:10px">
+      💡 الرمز محفوظ محلياً في المتصفح (localStorage) ولا يُرسل إلا مع طلبات الإدارة فقط.
+    </div>
+    <div id="msg"></div>
+  </section>
+</main>
+
+<!-- devices modal -->
+<div class="modal-bg" id="modal-bg">
+  <div class="modal">
+    <h3 id="modal-title">أجهزة المفتاح</h3>
+    <div id="modal-devices"></div>
+    <div style="text-align:center;margin-top:14px"><button class="ghost" onclick="closeModal()">إغلاق</button></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const fmt = (ts) => ts ? new Date(ts).toLocaleString('ar') : 'دائم';
+const daysLeft = (ts) => ts ? Math.max(0, Math.ceil((ts - Date.now()) / 86400000)) : Infinity;
+
+let allLic = [];
+let allDev = [];
+
+/* === tabs === */
+document.querySelectorAll('.tab').forEach(t => {
+  t.onclick = () => {
+    document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+    document.querySelectorAll('main').forEach(x => x.classList.remove('on'));
+    t.classList.add('on');
+    $('m-' + t.dataset.tab).classList.add('on');
+    if (t.dataset.tab === 'dash') loadStats();
+    if (t.dataset.tab === 'log') loadLog();
+  };
+});
+
+/* === toast === */
+let toastT;
+function toast(txt, err) {
+  const el = $('toast');
+  el.textContent = txt;
+  el.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => el.className = '', 2500);
+}
+
+/* === msg === */
+function msg(t, ok) {
+  $('msg').textContent = t;
+  $('msg').style.color = ok ? 'var(--acc)' : 'var(--danger)';
+}
+
+/* === auth === */
+function token() {
+  return $('token2').value.trim() || localStorage.getItem('adminToken') || '';
+}
+function saveToken() {
+  localStorage.setItem('adminToken', $('token2').value.trim());
+  msg('تم حفظ الرمز محلياً. جاري التحديث...', true);
+  loadAll();
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+  if (res.status === 401) {
+    $('conn').className = 'conn err';
+    $('conn').textContent = '● غير مصرح';
+    throw new Error('401');
+  }
+  const j = await res.json();
+  if (!res.ok) throw new Error(j.error || res.status);
+  return j;
+}
+
+/* === stats === */
+async function loadStats() {
+  try {
+    const s = await api('/admin/stats');
+    $('s-total').textContent = s.total;
+    $('s-active').textContent = s.active;
+    $('s-revoked').textContent = s.revoked;
+    $('s-devices').textContent = s.devices;
+    $('s-expiring').textContent = s.expiring;
+    $('conn').className = 'conn ok';
+    $('conn').textContent = '● متصل';
+    const lg = await api('/admin/log');
+    $('dash-recent').innerHTML = lg.slice(0, 8).map(l =>
+      `<div class="log-item"><span class="t">${fmt(l.ts)}</span><span class="k ${l.kind}">${l.kind}</span><span>${l.detail || ''}</span></div>`
+    ).join('') || '<div class="muted">لا أحداث بعد.</div>';
+  } catch (e) {
+    if (e.message !== '401') { $('conn').className = 'conn err'; $('conn').textContent = '● خطأ اتصال'; }
+  }
+}
+
+/* === licenses === */
+async function loadLic() {
+  try {
+    allLic = await api('/admin/licenses');
+    $('lic-count').textContent = allLic.length;
+    renderLic();
+  } catch (e) { if (e.message !== '401') toast('خطأ تحميل المفاتيح', true); }
+}
+
+function renderLic() {
+  const q = ($('lic-search').value || '').toLowerCase();
+  const f = $('lic-filter').value;
+  const rows = $('lic-rows');
+  rows.innerHTML = '';
+  let list = allLic;
+  if (f === 'active') list = list.filter(l => !l.revoked);
+  if (f === 'revoked') list = list.filter(l => l.revoked);
+  if (f === 'expiring') list = list.filter(l => !l.revoked && l.expiresAt && daysLeft(l.expiresAt) <= 7);
+  if (q) list = list.filter(l =>
+    l.key.toLowerCase().includes(q) || (l.plan || '').includes(q) ||
+    (l.note || '').toLowerCase().includes(q) || (l.revoked ? 'ملغى' : 'فعّال').includes(q)
+  );
+  if (!list.length) {
+    rows.innerHTML = '<tr><td colspan="7" class="muted">لا نتائج.</td></tr>';
+    return;
+  }
+  for (const l of list) {
+    const dl = l.expiresAt ? daysLeft(l.expiresAt) : Infinity;
+    const state = l.revoked ? '<span class="revoked">ملغى</span>'
+      : dl === Infinity ? '<span class="active">فعّال دائم</span>'
+      : dl <= 7 ? `<span class="exp-soon">فعّال (${dl}ي)</span>`
+      : '<span class="active">فعّال</span>';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><code>${l.key}</code></td>
+      <td><span class="plan ${l.plan}">${l.plan}</span></td>
+      <td>${l.maxDevices}</td>
+      <td>${l.expiresAt ? fmt(l.expiresAt) : '—'}</td>
+      <td>${state}</td>
+      <td>${l.note || ''}</td>
+      <td style="white-space:nowrap">
+        <button class="ghost sm" onclick="showDevices('${l.id}')">أجهزة (${l.maxDevices})</button>
+        ${l.revoked
+          ? `<button class="warn sm" onclick="unrevoke('${l.id}')">استعادة</button>`
+          : `<button class="danger sm" onclick="revoke('${l.id}')">إلغاء</button>`}
+        <button class="ghost sm" style="color:var(--danger)" onclick="delLic('${l.id}')">🗑</button>
+      </td>`;
+    rows.appendChild(tr);
+  }
+}
+
+async function createLicense() {
+  const unlimited = $('unlimited').checked;
+  const days = unlimited ? 0 : Number($('days').value);
+  try {
+    const l = await api('/admin/licenses', {
+      method: 'POST',
+      body: JSON.stringify({
+        plan: $('plan').value,
+        duration_days: days,
+        max_devices: Number($('devices').value),
+        features: $('features').value.split(',').map(s => s.trim()).filter(Boolean),
+        note: $('note').value,
+      }),
+    });
+    toast('تم إنشاء: ' + l.key);
+    $('note').value = '';
+    loadAll();
+    // نسخ المفتاح للحافظة
+    if (navigator.clipboard) navigator.clipboard.writeText(l.key).catch(() => {});
+  } catch (e) { if (e.message !== '401') toast('خطأ: ' + e.message, true); }
+}
+
+function quickCreate(plan, days) {
+  $('plan').value = plan;
+  $('days').value = days;
+  $('unlimited').checked = days === 0;
+  $('devices').value = 1;
+  $('note').value = '';
+  createLicense();
+}
+
+async function revoke(id) {
+  if (!confirm('إلغاء هذا المفتاح؟ العميل سيفقد الوصول فوراً.')) return;
+  try {
+    await api(`/admin/licenses/${id}/revoke`, { method: 'POST' });
+    toast('تم الإلغاء');
+    loadAll();
+  } catch (e) { toast('خطأ', true); }
+}
+
+async function unrevoke(id) {
+  try {
+    await api(`/admin/licenses/${id}/unrevoke`, { method: 'POST' });
+    toast('تمت الاستعادة');
+    loadAll();
+  } catch (e) { toast('خطأ', true); }
+}
+
+async function delLic(id) {
+  if (!confirm('حذف نهائي؟ سيمسى مع أجهزته!')) return;
+  try {
+    await api(`/admin/licenses/${id}/delete`, { method: 'DELETE' });
+    toast('تم الحذف');
+    loadAll();
+  } catch (e) { toast('خطأ', true); }
+}
+
+/* === devices === */
+async function loadDevices() {
+  try {
+    // flat map من كل المفاتيح
+    allDev = [];
+    for (const l of allLic) {
+      const acts = await api(`/admin/licenses/${l.id}/activations`);
+      for (const a of acts) allDev.push({ ...a, licenseKey: l.key, licenseNote: l.note });
+    }
+    $('dev-count').textContent = allDev.length;
+    renderDev();
+  } catch (e) { /* silent */ }
+}
+
+function renderDev() {
+  const q = ($('dev-search').value || '').toLowerCase();
+  const rows = $('dev-rows');
+  rows.innerHTML = '';
+  let list = allDev;
+  if (q) list = list.filter(d =>
+    (d.device_label || '').toLowerCase().includes(q) || d.device_hash.includes(q) || (d.licenseKey || '').toLowerCase().includes(q)
+  );
+  if (!list.length) {
+    rows.innerHTML = '<tr><td colspan="5" class="muted">لا أجهزة مرتبطة بعد.</td></tr>';
+    return;
+  }
+  for (const d of list) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${d.device_label || '—'}</td>
+      <td><code style="font-size:10px">${d.device_hash.slice(0, 24)}…</code></td>
+      <td><code>${d.licenseKey}</code></td>
+      <td>${d.last_seen ? fmt(d.last_seen) : fmt(d.activated_at)}</td>
+      <td><button class="warn sm" onclick="unbind('${d.license_id}','${d.device_hash}')">فك الربط</button></td>`;
+    rows.appendChild(tr);
+  }
+}
+
+async function unbind(licId, devHash) {
+  if (!confirm('فك ربط هذا الجهاز؟ سيحتاج العميل إعادة التفعيل.')) return;
+  try {
+    await api(`/admin/activations/${licId}/${devHash}`, { method: 'DELETE' });
+    toast('تم فك الربط');
+    loadAll();
+  } catch (e) { toast('خطأ', true); }
+}
+
+/* === devices modal (per-license) === */
+async function showDevices(id) {
+  try {
+    const acts = await api(`/admin/licenses/${id}/activations`);
+    const lic = allLic.find(l => l.id === id);
+    $('modal-title').textContent = 'أجهزة المفتاح: ' + (lic ? lic.key : id);
+    const c = $('modal-devices');
+    c.innerHTML = '';
+    if (!acts.length) {
+      c.innerHTML = '<div class="muted">لا أجهزة مفعلة لهذا المفتاح.</div>';
+    } else {
+      for (const a of acts) {
+        const div = document.createElement('div');
+        div.className = 'dev-row';
+        div.innerHTML = `
+          <div class="dev-info">
+            <div><b>${a.device_label || 'جهاز بدون اسم'}</b></div>
+            <div><code>${a.device_hash.slice(0, 24)}…</code></div>
+            <div class="muted">آخر اتصال: ${a.last_seen ? fmt(a.last_seen) : fmt(a.activated_at)}</div>
+          </div>
+          <button class="warn sm" onclick="unbind('${id}','${a.device_hash}');closeModal()">فك</button>`;
+        c.appendChild(div);
+      }
+    }
+    $('modal-bg').classList.add('on');
+  } catch (e) { toast('خطأ', true); }
+}
+function closeModal() { $('modal-bg').classList.remove('on'); }
+$('modal-bg').onclick = (e) => { if (e.target === $('modal-bg')) closeModal(); };
+
+/* === log === */
+async function loadLog() {
+  try {
+    const lg = await api('/admin/log');
+    $('log-list').innerHTML = lg.map(l =>
+      `<div class="log-item"><span class="t">${fmt(l.ts)}</span><span class="k ${l.kind}">${l.kind}</span><span>${l.detail || ''}</span></div>`
+    ).join('') || '<div class="muted">لا يوجد سجل بعد.</div>';
+  } catch (e) { /* silent */ }
+}
+
+/* === load all === */
+async function loadAll() {
+  if (!token()) {
+    msg('أدخل رمز الإدارة أولاً من تبويب الرمز.', false);
+    return;
+  }
+  await loadLic();
+  await loadDevices();
+  loadStats();
+  loadLog();
+}
+
+/* init */
+$('token2').value = localStorage.getItem('adminToken') || '';
+if (token()) loadAll();
+setInterval(() => { if (token()) loadStats(); }, 30000);
+</script>
+</body>
+</html>
