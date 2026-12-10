@@ -189,6 +189,20 @@
   .dev-status.idle { color:var(--warn); }
   .dev-status.offline { color:var(--danger); }
 
+  /* تلغرافي موحّد: حالات القراءة والتفاصيل دون التأثير على بقية اللوحة */
+  #m-telemetry .telemetry-state { min-height:22px; font-size:13px; color:var(--muted); }
+  #m-telemetry .telemetry-state.error { color:var(--danger); }
+  #m-telemetry .telemetry-row { cursor:pointer; }
+  #m-telemetry .telemetry-row:hover, #m-telemetry .telemetry-row:focus { background:#20242d; outline:none; }
+  #m-telemetry .telemetry-row.selected { box-shadow:inset -3px 0 var(--blue); }
+  #m-telemetry .telemetry-alert { color:var(--warn); font-weight:700; }
+  #m-telemetry .telemetry-help { display:block; margin-top:4px; color:var(--muted); font-size:11px; font-weight:400; white-space:normal; }
+  #m-telemetry .telemetry-diagnostic { overflow-wrap:anywhere; white-space:pre-wrap; }
+  #m-telemetry .telemetry-detail-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 18px; }
+  #m-telemetry .telemetry-detail-grid > div { min-width:0; overflow-wrap:anywhere; }
+  #m-telemetry .telemetry-detail-grid .wide { grid-column:1/-1; }
+  @media (max-width:520px) { #m-telemetry .telemetry-detail-grid { grid-template-columns:1fr; } }
+
   /* الجوال: إبقاء المحتوى داخل الشاشة مع تمرير الجداول والتبويبات فقط */
   @media (max-width:780px) {
     header { padding:12px 16px; }
@@ -260,6 +274,7 @@
   <button class="tab" data-tab="log">📜 السجل</button>
   <button class="tab" data-tab="token">🔐 الرمز</button>
   <button class="tab" data-tab="backup">💾 النسخ الاحتياطي</button>
+  <button class="tab" data-tab="telemetry">📡 التلغرافي</button>
 </div>
 
 <!-- ===== لوحة المعلومات ===== -->
@@ -483,6 +498,55 @@
   </section>
 </main>
 
+<!-- ===== التلغرافي الموحّد: القراءة من نبضات الأجهزة والتشخيص والتراخيص ===== -->
+<main id="m-telemetry">
+  <section class="card" aria-label="ملخص صحة التلغرافي">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">صحة الأجهزة والتراخيص <span class="muted">(متصل = آخر ظهور خلال دقيقتين)</span></h2>
+      <span class="muted">تشخيصات آخر 24 ساعة: <b id="telemetry-errors">–</b></span>
+    </div>
+    <div class="stats" style="margin-top:14px">
+      <div class="stat acc"><div class="v" id="telemetry-online">–</div><div class="l">متصل الآن</div></div>
+      <div class="stat wr"><div class="v" id="telemetry-stale">–</div><div class="l">بيانات قديمة / غير متصل</div></div>
+      <div class="stat bl"><div class="v" id="telemetry-pending">–</div><div class="l">بانتظار تحديث</div></div>
+      <div class="stat dgr"><div class="v" id="telemetry-invalid">–</div><div class="l">رموز غير صالحة</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">أجهزة التلغرافي (<span id="telemetry-count">–</span>)</h2>
+      <button type="button" class="ghost sm" id="telemetry-refresh">🔄 تحديث</button>
+    </div>
+    <div class="search-bar" style="margin-top:12px">
+      <input id="telemetry-search" type="search" autocomplete="off" placeholder="🔍 الجهاز / البصمة / الإصدار / رمز التشخيص" aria-label="بحث في أجهزة التلغرافي">
+      <select id="telemetry-filter" aria-label="تصفية حالة التلغرافي">
+        <option value="">كل الحالات</option>
+        <option value="online">متصل فقط</option>
+        <option value="stale">قديم أو غير متصل</option>
+        <option value="pending">بانتظار تحديث</option>
+        <option value="invalid">ترخيص غير صالح</option>
+        <option value="error">لديه تشخيص</option>
+      </select>
+    </div>
+    <div id="telemetry-state" class="telemetry-state" role="status" aria-live="polite"></div>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>الجهاز</th><th>البصمة المقنّعة</th><th>الخطة والترخيص</th><th>إصدار التطبيق</th><th>Saned</th><th>آخر ظهور</th><th>الحالة</th><th>آخر تشخيص</th></tr></thead>
+        <tbody id="telemetry-rows"><tr><td colspan="8" class="muted">جارٍ تحميل التلغرافي…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="telemetry-detail" hidden aria-live="polite">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">تشخيص الجهاز المحدد</h2>
+      <button type="button" class="ghost sm" id="telemetry-detail-close">إغلاق</button>
+    </div>
+    <div id="telemetry-detail-body" class="telemetry-detail-grid" style="margin-top:12px"></div>
+  </section>
+</main>
+
 <!-- devices modal -->
 <div class="modal-bg" id="modal-bg">
   <div class="modal">
@@ -630,6 +694,7 @@ document.querySelector('.tabs').addEventListener('click', (event) => {
   if (t.dataset.tab === 'devices') loadDevices();
   if (t.dataset.tab === 'log') loadLog();
   if (t.dataset.tab === 'token') loadSecurityStatus();
+  if (t.dataset.tab === 'telemetry') loadTelemetry();
 });
 
 /* === toast === */
@@ -1166,7 +1231,8 @@ function renderDevDetail() {
     <div class="row" style="margin-top:8px"><span class="muted">المعرّف:</span><button type="button" class="ghost sm" id="dev-detail-hash" aria-expanded="false"><code class="ltr"></code></button></div>
     <div class="row" style="margin-top:8px"><span class="muted">الترخيص:</span><code class="ltr" id="dev-detail-key">${esc(d.license_key_masked || '—')}</code><button type="button" class="plan ${planClass}" id="dev-detail-plan">${esc(plan)}</button></div>
     <div class="row" style="margin-top:8px"><span class="muted">الحالة:</span><span class="dev-status ${state}">${DEV_STATUS_LABEL[state]}</span><span class="rel">${esc(fmtRel(seen))}</span></div>
-    <div class="muted" style="margin-top:8px">التفعيل: <span class="ltr">${esc(fmt(d.activated_at))}</span> · آخر اتصال: <span class="ltr">${esc(fmt(seen))}</span></div>`;
+    <div class="muted" style="margin-top:8px">التفعيل: <span class="ltr">${esc(fmt(d.activated_at))}</span> · آخر اتصال: <span class="ltr">${esc(fmt(seen))}</span></div>
+    ${d.lastErrorCode ? `<div class="row" style="margin-top:8px"><span class="muted">آخر خطأ:</span><code>${esc(d.lastErrorCode)}</code><span dir="auto">${esc(d.lastError || '—')}</span><span class="rel">${esc(fmtRel(d.lastErrorAt))}</span></div>` : ''}`;
   setupDevHashToggle($('dev-detail-hash'), d.device_hash);
   $('dev-detail-plan').onclick = () => gotoLic((lic && lic.key) || d.license_key_masked || '');
 }
@@ -1441,6 +1507,216 @@ async function importBackupFile() {
   }
 }
 
+/* === التلغرافي الموحّد === */
+let allTelemetry = [];
+let selectedTelemetryId = '';
+let telemetryRequestId = 0;
+
+function telemetryIdentity(d) {
+  // البصمة الكاملة ومعرّف الجهاز الخام لا يدخلان DOM؛ المسار لا يرد الأول أصلاً.
+  return String(d.license_id || '') + '\n' + String(d.masked_hash || '');
+}
+
+function telemetryTimestamp(value) {
+  const ts = Number(value);
+  return Number.isFinite(ts) && ts > 0 ? ts : null;
+}
+
+function telemetryLicenseState(d) {
+  if (['valid', 'expiring', 'expired', 'revoked'].includes(d.license_state)) return d.license_state;
+  if (d.license_revoked) return 'revoked';
+  const expires = telemetryTimestamp(d.lic_exp);
+  if (expires && expires <= Date.now()) return 'expired';
+  if (expires && expires <= Date.now() + 7 * 86400000) return 'expiring';
+  return 'valid';
+}
+
+function telemetryLicenseHelp(d) {
+  const state = telemetryLicenseState(d);
+  if (state === 'revoked') return { text: '⛔ الترخيص ملغى؛ الرمز غير صالح.', cls: 'revoked' };
+  if (state === 'expired') return { text: '⛔ انتهت صلاحية الترخيص.', cls: 'revoked' };
+  if (state === 'expiring') {
+    return { text: '⚠️ ينتهي خلال ' + daysLeft(telemetryTimestamp(d.lic_exp)) + ' يوم.', cls: 'telemetry-alert' };
+  }
+  return { text: telemetryTimestamp(d.lic_exp) ? 'الترخيص سارٍ.' : 'ترخيص دائم سارٍ.', cls: 'active' };
+}
+
+function telemetryStatusHelp(status) {
+  if (status === 'online') return 'وصلت نبضة خلال آخر دقيقتين.';
+  if (status === 'idle') return 'آخر نبضة بين دقيقتين و10 دقائق.';
+  return 'لا نبضة حديثة؛ راجع الاتصال أو آخر تشخيص.';
+}
+
+function telemetryPlan(d) {
+  const plan = String(d.plan || 'basic').toLowerCase();
+  return ['basic', 'pro', 'vip'].includes(plan) ? plan : 'basic';
+}
+
+function renderTelemetrySummary(summary) {
+  const values = {
+    'telemetry-online': summary && summary.online,
+    'telemetry-stale': summary && summary.stale,
+    'telemetry-pending': summary && summary.pending_update,
+    'telemetry-invalid': summary && (summary.invalid_tokens ?? summary.invalid_licenses),
+    'telemetry-errors': summary && summary.errors_recent_24h,
+  };
+  for (const [id, value] of Object.entries(values)) {
+    const number = Number(value);
+    $(id).textContent = value != null && Number.isFinite(number) ? Math.max(0, number) : '–';
+  }
+}
+
+function selectTelemetryDevice(device) {
+  selectedTelemetryId = telemetryIdentity(device);
+  renderTelemetry();
+}
+
+function renderTelemetryDetail() {
+  const card = $('telemetry-detail');
+  const body = $('telemetry-detail-body');
+  const d = allTelemetry.find(item => telemetryIdentity(item) === selectedTelemetryId);
+  if (!d) {
+    card.hidden = true;
+    body.innerHTML = '';
+    return;
+  }
+  card.hidden = false;
+  const seen = telemetryTimestamp(d.last_seen);
+  const expires = telemetryTimestamp(d.lic_exp);
+  const diagnostic = d.diagnostic_last_error && typeof d.diagnostic_last_error === 'object'
+    ? d.diagnostic_last_error : null;
+  const diagnosticTime = diagnostic && telemetryTimestamp(diagnostic.ts ?? diagnostic.time ?? diagnostic.created_at);
+  const license = telemetryLicenseHelp(d);
+  body.innerHTML = `
+    <div><span class="muted">الجهاز</span><br><strong dir="auto">${esc(d.device_label || 'جهاز بدون اسم')}</strong></div>
+    <div><span class="muted">البصمة المقنّعة</span><br><code class="ltr">${esc(d.masked_hash || '—')}</code></div>
+    <div><span class="muted">الخطة</span><br><span class="plan ${telemetryPlan(d)}">${esc(d.plan || 'basic')}</span></div>
+    <div><span class="muted">الإصدارات</span><br><span class="ltr">${esc(d.app_version || '—')}</span> / <span class="ltr">${esc(d.saned_version || '—')}</span></div>
+    <div><span class="muted">آخر ظهور</span><br>${seen ? `<span class="ltr">${esc(fmt(seen))}</span> · <span class="rel">${esc(fmtRel(seen))}</span>` : 'لا توجد نبضة'}</div>
+    <div><span class="muted">الترخيص</span><br><span class="${license.cls}">${esc(license.text)}</span><br><span class="muted">${expires ? esc(fmt(expires)) : 'دائم'}</span></div>
+    <div><span class="muted">Hooks والتحديث</span><br>${esc(d.hooks_captured ? '✓ تم تأكيد التقاط Hooks.' : '⚠ لم تؤكد النبضة التقاط Hooks.')}<br><span class="muted">أحدث إصدار منشور: <span class="ltr">${esc(d.latest_version || '—')}</span>${d.pending_update ? ' · تحديث معلّق' : ''}</span></div>
+    <div class="wide"><span class="muted">آخر رمز تشخيص</span><br>${diagnostic ? `<code class="ltr">${esc(diagnostic.code || 'بدون رمز')}</code> · ${diagnosticTime ? `<span class="ltr">${esc(fmt(diagnosticTime))}</span> · <span class="rel">${esc(fmtRel(diagnosticTime))}</span>` : 'وقت غير متاح'}` : 'لا يوجد تشخيص مسجل.'}</div>
+    ${diagnostic ? `<div class="wide"><span class="muted">تفاصيل التشخيص</span><br><div class="telemetry-diagnostic" dir="auto">${esc(diagnostic.detail || 'لا يوجد وصف إضافي.')}</div></div>` : ''}`;
+}
+
+function renderTelemetry() {
+  const query = ($('telemetry-search').value || '').trim().toLowerCase();
+  const filter = $('telemetry-filter').value;
+  const rows = $('telemetry-rows');
+  let list = allTelemetry;
+  if (filter === 'online') list = list.filter(d => d.status === 'online');
+  else if (filter === 'stale') list = list.filter(d => d.status !== 'online');
+  else if (filter === 'pending') list = list.filter(d => d.pending_update);
+  else if (filter === 'invalid') list = list.filter(d => ['revoked', 'expired'].includes(telemetryLicenseState(d)));
+  else if (filter === 'error') list = list.filter(d => d.diagnostic_last_error);
+  if (query) {
+    list = list.filter(d => {
+      const diagnostic = d.diagnostic_last_error || {};
+      return [d.device_label, d.masked_hash, d.plan, d.app_version, d.saned_version,
+        diagnostic.code, diagnostic.detail].some(value => String(value || '').toLowerCase().includes(query));
+    });
+  }
+  $('telemetry-count').textContent = allTelemetry.length;
+  rows.innerHTML = '';
+  if (!list.length) {
+    rows.innerHTML = '<tr><td colspan="8" class="muted">لا توجد أجهزة مطابقة.</td></tr>';
+    renderTelemetryDetail();
+    return;
+  }
+  for (const d of list) {
+    const status = Object.prototype.hasOwnProperty.call(DEV_STATUS_LABEL, d.status) ? d.status : 'offline';
+    const seen = telemetryTimestamp(d.last_seen);
+    const diagnostic = d.diagnostic_last_error && typeof d.diagnostic_last_error === 'object'
+      ? d.diagnostic_last_error : null;
+    const diagnosticTime = diagnostic && telemetryTimestamp(diagnostic.ts ?? diagnostic.time ?? diagnostic.created_at);
+    const license = telemetryLicenseHelp(d);
+    const tr = document.createElement('tr');
+    tr.className = 'telemetry-row' + (telemetryIdentity(d) === selectedTelemetryId ? ' selected' : '');
+    tr.tabIndex = 0;
+    tr.setAttribute('role', 'button');
+    tr.setAttribute('aria-label', 'عرض تفاصيل تشخيص الجهاز');
+    tr.innerHTML = `
+      <td dir="auto">${esc(d.device_label || 'جهاز بدون اسم')}</td>
+      <td><code class="ltr">${esc(d.masked_hash || '—')}</code></td>
+      <td><span class="plan ${telemetryPlan(d)}">${esc(d.plan || 'basic')}</span><span class="telemetry-help ${license.cls}">${esc(license.text)}</span></td>
+      <td><span class="ltr">${esc(d.app_version || '—')}</span>${d.pending_update ? '<span class="telemetry-help telemetry-alert">↑ تحديث معلّق</span>' : ''}</td>
+      <td><span class="ltr">${esc(d.saned_version || '—')}</span></td>
+      <td>${seen ? `<span class="ltr">${esc(fmt(seen))}</span><br><span class="rel">${esc(fmtRel(seen))}</span>` : '<span class="muted">لا يوجد</span>'}</td>
+      <td><span class="dev-status ${status}">${esc(DEV_STATUS_LABEL[status])}</span><span class="telemetry-help">${esc(telemetryStatusHelp(status))}</span><span class="telemetry-help">${esc(d.hooks_captured ? '✓ Hooks مفعّلة.' : '⚠ لم يتأكد التقاط Hooks.')}</span></td>
+      <td>${diagnostic ? `<code class="ltr">${esc(diagnostic.code || 'بدون رمز')}</code>${diagnosticTime ? `<span class="telemetry-help">${esc(fmtRel(diagnosticTime))}</span>` : ''}` : '<span class="muted">لا يوجد</span>'}</td>`;
+    tr.addEventListener('click', () => selectTelemetryDevice(d));
+    tr.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      selectTelemetryDevice(d);
+    });
+    rows.appendChild(tr);
+  }
+  renderTelemetryDetail();
+}
+
+async function loadTelemetry() {
+  const requestId = ++telemetryRequestId;
+  const state = $('telemetry-state');
+  const refresh = $('telemetry-refresh');
+  if (!token()) {
+    allTelemetry = [];
+    selectedTelemetryId = '';
+    renderTelemetrySummary(null);
+    renderTelemetry();
+    state.textContent = 'أدخل رمز الإدارة من تبويب الرمز لعرض التلغرافي.';
+    state.className = 'telemetry-state error';
+    return;
+  }
+  refresh.disabled = true;
+  state.className = 'telemetry-state';
+  state.textContent = 'جارٍ تحديث الملخص والأجهزة…';
+  if (!allTelemetry.length) {
+    $('telemetry-rows').innerHTML = '<tr><td colspan="8" class="muted">جارٍ تحميل التلغرافي…</td></tr>';
+  }
+  const [summaryResult, devicesResult] = await Promise.allSettled([
+    api('/admin/telemetry/summary'),
+    api('/admin/telemetry/devices'),
+  ]);
+  if (requestId !== telemetryRequestId) return;
+
+  const failures = [];
+  if (summaryResult.status === 'fulfilled') renderTelemetrySummary(summaryResult.value);
+  else {
+    renderTelemetrySummary(null);
+    failures.push('الملخص');
+  }
+  if (devicesResult.status === 'fulfilled') {
+    allTelemetry = Array.isArray(devicesResult.value) ? devicesResult.value : [];
+    if (selectedTelemetryId && !allTelemetry.some(d => telemetryIdentity(d) === selectedTelemetryId)) {
+      selectedTelemetryId = '';
+    }
+    renderTelemetry();
+  } else {
+    failures.push('الأجهزة');
+    if (!allTelemetry.length) {
+      $('telemetry-rows').innerHTML = '<tr><td colspan="8" class="muted">تعذر تحميل الأجهزة؛ أعد المحاولة دون التأثير على بقية اللوحة.</td></tr>';
+      $('telemetry-count').textContent = '–';
+      $('telemetry-detail').hidden = true;
+    }
+  }
+  if (failures.length) {
+    state.textContent = 'تعذر تحميل: ' + failures.join(' و') + '. تحقق من الاتصال أو رمز الإدارة ثم أعد المحاولة.';
+    state.className = 'telemetry-state error';
+  } else {
+    state.textContent = 'تم التحديث ' + fmt(Date.now()) + ' · إجمالي الأجهزة: ' + allTelemetry.length;
+  }
+  refresh.disabled = false;
+}
+
+$('telemetry-refresh').addEventListener('click', loadTelemetry);
+$('telemetry-search').addEventListener('input', renderTelemetry);
+$('telemetry-filter').addEventListener('change', renderTelemetry);
+$('telemetry-detail-close').addEventListener('click', () => {
+  selectedTelemetryId = '';
+  renderTelemetry();
+});
+
 /* === load all === */
 async function loadAll() {
   if (!token()) {
@@ -1452,6 +1728,7 @@ async function loadAll() {
   loadStats();
   loadLog();
   loadSecurityStatus();
+  loadTelemetry();
 }
 
 /* init */
@@ -1466,6 +1743,7 @@ setInterval(() => {
   const active = document.querySelector('.tab.on');
   if (active && (active.dataset.tab === 'dash' || active.dataset.tab === 'devices')) loadDevices();
   if (active && active.dataset.tab === 'log') loadLog();
+  if (active && active.dataset.tab === 'telemetry') loadTelemetry();
 }, 30000);
 </script>
 </body>

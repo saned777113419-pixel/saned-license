@@ -10,6 +10,19 @@ const { loadKeys } = require('./keys');
 const { signToken, verifyToken, hashDevice, randomKey } = require('./license');
 const { validateLicenseEdit } = require('./license-edit');
 const { createBackup, validateBackup, MAX_ACTIVITY_LOG } = require('./backup');
+const {
+  PACKAGE_NAME: RELEASE_PACKAGE,
+  normalizeVersionName,
+  validateReleaseUpdate,
+  publicRelease,
+} = require('./release');
+const { validateOrderTelemetry } = require('./order-telemetry');
+const { cleanDetail, validateDiagnostics } = require('./diagnostics');
+const {
+  validateControlBody,
+  validateDeviceBody,
+  directivesFromRows,
+} = require('./remote-features');
 
 const MAX_BACKUP_BODY_BYTES = 2 * 1024 * 1024;
 const PORT = Number(process.env.PORT || 8787);
@@ -31,9 +44,16 @@ async function initDb() {
   if (!cs) throw new Error('DATABASE_URL غير مضبوط — السيرفر يتطلب Postgres خارجي');
   pgstore.init(cs);
   const pool = pgstore.getPool();
-  const sqlPath = path.join(__dirname, '..', 'migrations', '001_init.sql');
-  const sql = fs.readFileSync(sqlPath, 'utf8');
-  await pool.query(sql);
+  const migrationsDir = path.join(__dirname, '..', 'migrations');
+  const migrationFiles = fs.readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.sql'))
+    .map((entry) => entry.name)
+    .sort();
+  for (const file of migrationFiles) {
+    // ترتيب أسماء الملفات هو ترتيب التنفيذ، مع توحيد نهايات الأسطر إلى Unix.
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8').replace(/\r\n?/g, '\n');
+    await pool.query(sql);
+  }
   await loadAdminAuth();
   console.log('[db] Postgres جاهز (الجداول مُهيّأة)');
   console.log('[admin] token source:', adminAuth.source);
@@ -120,6 +140,67 @@ function issueToken(lic, deviceHash) {
   return signToken({ v: 1, sub: lic.id, plan: lic.plan, feat: lic.features, dev: deviceHash, licExp, iat: now, exp }, keys.privateKey);
 }
 
+const HEARTBEAT_FIELDS = new Set([
+  'device_id', 'token', 'app_version', 'saned_version', 'license_exp',
+  'OkK', 'features', 'hooks_captured',
+]);
+const HEARTBEAT_FEATURE_FIELDS = ['accept', 'reject', 'menu', 'spoof'];
+
+// لا تُنسخ كائنات العميل كما هي: الحقول المسموحة فقط، وبأنواع صارمة.
+function validateHeartbeatBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new Error('invalid heartbeat body');
+  }
+  for (const key of Object.keys(body)) {
+    if (!HEARTBEAT_FIELDS.has(key)) throw new Error('unknown heartbeat field: ' + key);
+  }
+  const required = ['device_id', 'token', 'app_version', 'saned_version', 'license_exp', 'features', 'hooks_captured'];
+  for (const key of required) {
+    if (!Object.hasOwn(body, key)) throw new Error('missing heartbeat field: ' + key);
+  }
+  for (const key of ['device_id', 'token', 'app_version', 'saned_version']) {
+    if (typeof body[key] !== 'string' || !body[key].trim()) {
+      throw new Error('invalid heartbeat field: ' + key);
+    }
+  }
+  if (body.device_id.length > 512 || body.token.length > 16384
+      || body.app_version.length > 64 || body.saned_version.length > 64) {
+    throw new Error('heartbeat field too long');
+  }
+  if (!Number.isSafeInteger(body.license_exp) || body.license_exp < 0) {
+    throw new Error('invalid license_exp');
+  }
+  if (Object.hasOwn(body, 'OkK') && typeof body.OkK !== 'boolean') {
+    throw new Error('invalid OkK');
+  }
+  if (typeof body.hooks_captured !== 'boolean') {
+    throw new Error('invalid hooks_captured');
+  }
+  if (!body.features || typeof body.features !== 'object' || Array.isArray(body.features)) {
+    throw new Error('invalid features');
+  }
+  const allowedFeatureFields = new Set(HEARTBEAT_FEATURE_FIELDS);
+  for (const key of Object.keys(body.features)) {
+    if (!allowedFeatureFields.has(key)) throw new Error('unknown heartbeat feature: ' + key);
+  }
+  const features = {};
+  for (const key of HEARTBEAT_FEATURE_FIELDS) {
+    if (typeof body.features[key] !== 'boolean') {
+      throw new Error('invalid heartbeat feature: ' + key);
+    }
+    features[key] = body.features[key];
+  }
+  return {
+    deviceId: body.device_id,
+    token: body.token,
+    appVersion: body.app_version.trim().slice(0, 64),
+    sanedVersion: body.saned_version.trim().slice(0, 64),
+    licenseExp: body.license_exp,
+    features,
+    hooksCaptured: body.hooks_captured,
+  };
+}
+
 function deviceStatus(lastSeen, now = Date.now()) {
   const seen = Number(lastSeen);
   if (!Number.isFinite(seen) || seen <= 0) return 'offline';
@@ -127,6 +208,119 @@ function deviceStatus(lastSeen, now = Date.now()) {
   if (age < DEVICE_ONLINE_MS) return 'online';
   if (age < DEVICE_IDLE_MS) return 'idle';
   return 'offline';
+}
+
+// مقارنة رقمية للإصدار العام: الجهاز الأحدث لا يُصنّف خطأً بأنه بانتظار تحديث.
+function telemetryUpdatePending(device) {
+  if (device.pending_update) return true;
+  const current = normalizeVersionName(String(device.app_version || ''));
+  const latest = normalizeVersionName(String(device.latest_version || ''));
+  if (!current || !latest) return false;
+  const currentParts = current.split('.').map(Number);
+  const latestParts = latest.split('.').map(Number);
+  for (let i = 0; i < Math.max(currentParts.length, latestParts.length); i++) {
+    const difference = (latestParts[i] || 0) - (currentParts[i] || 0);
+    if (difference !== 0) return difference > 0;
+  }
+  return false;
+}
+
+// لا توجد حالة توقيع للرمز هنا: غير الصالح يعني ترخيصاً ملغى أو منتهي القيمة الزمنية.
+function telemetryLicenseState(device, now) {
+  const expires = Number(device.lic_exp);
+  if (device.license_revoked) return 'revoked';
+  if (Number.isFinite(expires) && expires > 0 && expires <= now) return 'expired';
+  if (Number.isFinite(expires) && expires > 0 && expires <= now + 7 * 86400000) return 'expiring';
+  return 'valid';
+}
+
+function telemetrySummary(devices, recentErrors, now) {
+  const invalidLicenseIds = new Set();
+  let online = 0;
+  let stale = 0;
+  let pendingUpdate = 0;
+  let invalidTokens = 0;
+  for (const device of devices) {
+    if (device.status === 'online') online++;
+    else stale++;
+    if (device.pending_update) pendingUpdate++;
+    if (device.invalid_license) {
+      invalidTokens++;
+      if (device.license_id) invalidLicenseIds.add(device.license_id);
+    }
+  }
+  return {
+    total_devices: devices.length,
+    online,
+    stale,
+    pending_update: pendingUpdate,
+    invalid_tokens: invalidTokens,
+    invalid_licenses: invalidLicenseIds.size,
+    errors_recent_24h: Number(recentErrors) || 0,
+    generated_at: now,
+  };
+}
+
+async function readAdminTelemetryDevices(now = Date.now()) {
+  // لمّحات A–E اختيارية أثناء الترقية؛ غياب القارئ أو نتيجته يعني قائمة فارغة.
+  const rows = typeof pgstore.listTelemetryDevices === 'function'
+    ? await pgstore.listTelemetryDevices() : [];
+  if (!Array.isArray(rows)) return [];
+  return rows.map((device) => {
+    const licenseState = telemetryLicenseState(device, now);
+    return {
+      license_id: String(device.license_id || ''),
+      device_label: String(device.device_label || ''),
+      masked_hash: String(device.masked_hash || '—'),
+      plan: String(device.plan || 'basic'),
+      app_version: String(device.app_version || ''),
+      saned_version: String(device.saned_version || ''),
+      last_seen: Number(device.last_seen) || null,
+      status: deviceStatus(device.last_seen, now),
+      pending_update: telemetryUpdatePending(device),
+      latest_version: String(device.latest_version || ''),
+      hooks_captured: !!device.hooks_captured,
+      lic_exp: Number(device.lic_exp) || null,
+      license_revoked: !!device.license_revoked,
+      license_state: licenseState,
+      license_expiring: licenseState === 'expiring',
+      invalid_license: licenseState === 'revoked' || licenseState === 'expired',
+      diagnostic_last_error: device.diagnostic_last_error ? {
+        code: String(device.diagnostic_last_error.code || ''),
+        ts: Number(device.diagnostic_last_error.ts) || null,
+        detail: String(device.diagnostic_last_error.detail || ''),
+      } : null,
+    };
+  });
+}
+
+// مصادقة موحّدة لسياسات الميزات: توقيف صالح زمنياً + جهاز مرتبط فعلاً + ترخيص فعّال.
+async function authenticateRemoteFeatureDevice(token, deviceId) {
+  let payload = null;
+  try { payload = verifyToken(token, keys.publicKey); } catch {}
+  if (!payload || typeof payload.sub !== 'string' || typeof payload.dev !== 'string'
+      || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now()) {
+    return { status: 401, error: 'bad token' };
+  }
+  const deviceHash = hashDevice(deviceId);
+  if (deviceHash !== payload.dev) return { status: 403, error: 'device mismatch' };
+  const lic = await pgstore.getLicenseById(payload.sub);
+  if (!lic) return { status: 404, error: 'license not found' };
+  if (lic.revoked) return { status: 403, error: 'revoked' };
+  if (lic.expiresAt && lic.expiresAt < Date.now()) return { status: 403, error: 'expired' };
+  if (!await pgstore.isDeviceBound(lic.id, deviceHash)) {
+    return { status: 403, error: 'device not bound' };
+  }
+  return { lic, deviceHash };
+}
+
+async function remoteFeatureDeviceResponse(res, token, deviceId) {
+  const auth = await authenticateRemoteFeatureDevice(token, deviceId);
+  if (auth.error) return json(res, auth.status, { error: auth.error });
+  const rows = await pgstore.remoteFeatureDirectives(auth.lic.id, auth.deviceHash);
+  res.setHeader('Cache-Control', 'no-store');
+  // الاستجابة للجهاز هي قاموس الميزات فقط: لا ids أو hashes أو أوامر إضافية.
+  return json(res, 200, directivesFromRows(rows));
 }
 
 async function handle(req, res) {
@@ -143,6 +337,17 @@ async function handle(req, res) {
   }
   if (route === 'GET /pubkey') {
     return json(res, 200, { publicKey: keys.publicKey, tokenTtlMs: TOKEN_TTL_MS, offlineGraceMs: OFFLINE_GRACE_MS });
+  }
+  if (route === 'GET /release/check') {
+    // تحديث علني: لا مصادقة، ولا يقرأ هذا المسار التراخيص أو الرموز أو المفاتيح.
+    const requestedVersion = normalizeVersionName(url.searchParams.get('version'));
+    if (!requestedVersion) return json(res, 400, { valid: false, error: 'invalid version' });
+    if (url.searchParams.get('package') !== RELEASE_PACKAGE) {
+      return json(res, 400, { valid: false, error: 'unsupported package' });
+    }
+    const release = await pgstore.getReleaseConfig();
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return json(res, 200, publicRelease(release, requestedVersion));
   }
   if (route === 'GET /admin/ui') {
     const html = fs.readFileSync(path.join(__dirname, '..', 'admin.html'));
@@ -185,8 +390,153 @@ async function handle(req, res) {
     return json(res, 200, { token: issueToken(lic, payload.dev), plan: lic.plan, features: lic.features });
   }
 
+  if (route === 'POST /telemetry/diagnostics') {
+    const input = validateDiagnostics(await readBody(req, 16384));
+    let payload = null;
+    try { payload = verifyToken(input.token, keys.publicKey); } catch {}
+    if (!payload || typeof payload.sub !== 'string' || typeof payload.dev !== 'string'
+        || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now()) {
+      return json(res, 401, { error: 'bad token' });
+    }
+    const deviceHash = hashDevice(input.deviceId);
+    if (deviceHash !== payload.dev) {
+      return json(res, 403, { error: 'device mismatch' });
+    }
+    const lic = await pgstore.getLicenseById(payload.sub);
+    if (!lic || lic.revoked) return json(res, 403, { error: 'revoked' });
+    if (lic.expiresAt && lic.expiresAt < Date.now()) {
+      return json(res, 403, { error: 'expired' });
+    }
+    if (!await pgstore.isDeviceBound(lic.id, deviceHash)) {
+      return json(res, 403, { error: 'device not bound' });
+    }
+
+    // إعادة التنظيف مع أسرار هذا الطلب تمنع وصولها حتى لو أرسلها عميل معدّل.
+    const events = input.events.map(event => ({
+      ...event,
+      detail: cleanDetail(event.detail, [input.token, input.deviceId, deviceHash]),
+    }));
+    const inserted = await pgstore.recordDiagnostics(lic.id, deviceHash, events);
+    await pgstore.updateLastSeen(lic.id, deviceHash);
+    res.setHeader('Cache-Control', 'no-store');
+    return json(res, 200, {
+      ok: true, accepted: inserted, duplicates: events.length - inserted,
+    });
+  }
+
+  if (route === 'POST /telemetry/heartbeat') {
+    const input = validateHeartbeatBody(await readBody(req));
+    const payload = verifyToken(input.token, keys.publicKey);
+    if (!payload || typeof payload.sub !== 'string') {
+      return json(res, 401, { error: 'bad token' });
+    }
+    const deviceHash = hashDevice(input.deviceId);
+    if (deviceHash !== payload.dev) {
+      return json(res, 403, { error: 'device mismatch' });
+    }
+    const signedLicExp = Number(payload.licExp || 0);
+    if (!Number.isSafeInteger(signedLicExp) || signedLicExp < 0
+        || signedLicExp !== input.licenseExp) {
+      return json(res, 400, { error: 'license_exp mismatch' });
+    }
+    const lic = await pgstore.getLicenseById(payload.sub);
+    if (!lic) return json(res, 404, { error: 'license not found' });
+    if (lic.revoked) return json(res, 403, { error: 'revoked' });
+    if (lic.expiresAt && lic.expiresAt < Date.now()) {
+      return json(res, 403, { error: 'expired' });
+    }
+    await pgstore.upsertHeartbeat(lic.id, deviceHash, {
+      appVersion: input.appVersion,
+      sanedVersion: input.sanedVersion,
+      licExp: signedLicExp,
+      features: input.features,
+      hooksCaptured: input.hooksCaptured,
+    });
+    return json(res, 200, {
+      ok: true,
+      plan: lic.plan,
+      license_exp: lic.expiresAt || 0,
+      features: Array.isArray(lic.features)
+        ? lic.features.filter((feature) => typeof feature === 'string')
+        : [],
+    });
+  }
+
+  if (route === 'POST /telemetry/remote-features') {
+    if ([...url.searchParams.keys()].length) {
+      return json(res, 400, { error: 'query parameters are not allowed' });
+    }
+    const input = validateDeviceBody(await readBody(req, 20480));
+    return remoteFeatureDeviceResponse(res, input.token, input.deviceId);
+  }
+
+  // القراءة الإدارية الشاملة تحتاج all=1 وBearer الإدارة. القراءة الأخرى
+  // تستعمل Bearer التوكن الموقّع وترويسة X-Device-Id، ولا تقبل query أو bodies.
+  if (route === 'GET /admin/remote-features' && !isAdminRequest(req)) {
+    if ([...url.searchParams.keys()].length) {
+      return json(res, 400, { error: 'query parameters are not allowed for device directives' });
+    }
+    const token = String(req.headers.authorization || '').startsWith('Bearer ')
+      ? String(req.headers.authorization).slice(7) : '';
+    const input = validateDeviceBody({
+      device_id: String(req.headers['x-device-id'] || ''),
+      token,
+    });
+    return remoteFeatureDeviceResponse(res, input.token, input.deviceId);
+  }
+
+  if (route === 'POST /telemetry/order') {
+    const input = validateOrderTelemetry(await readBody(req, 8192));
+    const payload = verifyToken(input.token, keys.publicKey);
+    if (!payload || typeof payload.sub !== 'string') {
+      return json(res, 401, { error: 'bad token' });
+    }
+    const deviceHash = hashDevice(input.device_id);
+    if (deviceHash !== payload.dev) return json(res, 403, { error: 'device mismatch' });
+    const lic = await pgstore.getLicenseById(payload.sub);
+    if (!lic) return json(res, 404, { error: 'license not found' });
+    if (lic.revoked) return json(res, 403, { error: 'revoked' });
+    if (lic.expiresAt && lic.expiresAt < Date.now()) return json(res, 403, { error: 'expired' });
+    // لا يُحفظ device_id الخام ولا التوكن؛ request_id_hash وحده يمثل الطلب.
+    await pgstore.insertOrderTelemetry(lic.id, deviceHash, input);
+    res.setHeader('Cache-Control', 'no-store');
+    return json(res, 202, { ok: true });
+  }
+
   if (url.pathname.startsWith('/admin')) {
     if (!isAdminRequest(req)) return json(res, 401, { error: 'unauthorized' });
+
+    if (route === 'GET /admin/remote-features') {
+      const keysInQuery = [...url.searchParams.keys()];
+      if (keysInQuery.length !== 1 || keysInQuery[0] !== 'all'
+          || url.searchParams.getAll('all').length !== 1
+          || url.searchParams.get('all') !== '1') {
+        return json(res, 400, { error: 'all=1 required for admin listing' });
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, await pgstore.listRemoteFeatureControls());
+    }
+    if (route === 'POST /admin/remote-features') {
+      if ([...url.searchParams.keys()].length) {
+        return json(res, 400, { error: 'query parameters are not allowed' });
+      }
+      const input = validateControlBody(await readBody(req, 8192));
+      const lic = await pgstore.getLicenseById(input.licenseId);
+      if (!lic) return json(res, 404, { error: 'license not found' });
+      if (input.deviceHash
+          && !await pgstore.isDeviceBound(input.licenseId, input.deviceHash)) {
+        return json(res, 404, { error: 'device not bound to license' });
+      }
+      const saved = await pgstore.upsertRemoteFeatureControl(input);
+      const maskedLicense = input.licenseId.slice(0, 8) + '…' + input.licenseId.slice(-4);
+      const scope = input.deviceHash
+        ? ';device=' + input.deviceHash.slice(0, 8) + '…' + input.deviceHash.slice(-4)
+        : ';scope=global';
+      await pgstore.logActivity('remote_feature', 'license=' + maskedLicense + scope
+        + ';feature=' + input.feature + ';enabled=' + input.enabled);
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, saved);
+    }
 
     if (route === 'GET /admin/security/status') {
       return json(res, 200, adminSecurityStatus());
@@ -214,6 +564,22 @@ async function handle(req, res) {
         token_source: adminAuth.source,
         environment_note: environmentNote,
       });
+    }
+
+    if (route === 'GET /admin/release') {
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, await pgstore.getReleaseConfig());
+    }
+    if (route === 'POST /admin/release') {
+      const input = await readBody(req);
+      const result = validateReleaseUpdate(input, await pgstore.getReleaseConfig());
+      if (!result.ok) return json(res, 400, { error: result.error });
+      const release = await pgstore.saveReleaseConfig(result.release);
+      await pgstore.logActivity('release_update',
+        'package=' + RELEASE_PACKAGE + ';latest_code=' + release.latest_code
+          + ';minimum_supported_code=' + release.minimum_supported_code);
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, { ok: true, ...release });
     }
 
     if (route === 'GET /admin/backup/export') {
@@ -251,6 +617,28 @@ async function handle(req, res) {
     }
     if (route === 'GET /admin/licenses') {
       return json(res, 200, await pgstore.listLicenses());
+    }
+    if (route === 'GET /admin/telemetry/devices') {
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, await readAdminTelemetryDevices());
+    }
+    if (route === 'GET /admin/telemetry/summary') {
+      res.setHeader('Cache-Control', 'no-store');
+      const now = Date.now();
+      const devices = await readAdminTelemetryDevices(now);
+      const recentErrors = typeof pgstore.countRecentDiagnosticErrors === 'function'
+        ? await pgstore.countRecentDiagnosticErrors(now - 86400000) : 0;
+      return json(res, 200, telemetrySummary(devices, recentErrors, now));
+    }
+    if (route === 'GET /admin/order-telemetry/summary') {
+      const licenseId = url.searchParams.get('license_id');
+      const days = Math.min(90, Math.max(1, Math.trunc(Number(url.searchParams.get('days'))) || 7));
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, await pgstore.orderTelemetrySummary(licenseId, days));
+    }
+    if (route === 'GET /admin/diagnostics') {
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, await pgstore.recentDiagnostics(160));
     }
     if (route === 'GET /admin/devices') {
       const now = Date.now();
