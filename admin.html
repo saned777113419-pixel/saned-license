@@ -130,6 +130,23 @@
   .log-item .k.delete { color:var(--danger); }
   .log-item .k.undevice { color:var(--warn); }
   .log-item .k.edit { color:var(--blue); }
+  .log-item .d { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .log-item .cnt { background:var(--purple); color:#fff; border-radius:10px; padding:1px 8px; font-size:11px; font-weight:700; direction:ltr; }
+  .rel { color:var(--blue); font-size:11px; }
+  .ltr { direction:ltr; unicode-bidi:isolate; display:inline-block; }
+
+  /* chart (نشاط آخر 7 أيام) */
+  .chart { display:flex; align-items:flex-end; gap:8px; height:130px; padding-top:6px; }
+  .bar-wrap { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:5px; height:100%; }
+  .bar { width:100%; max-width:46px; background:var(--blue); border-radius:6px 6px 0 0; min-height:3px; transition:height .3s; }
+  .bar-lab { font-size:11px; color:var(--muted); }
+  .bar-val { font-size:11px; font-weight:700; }
+
+  /* expiring list */
+  .exp-row {
+    display:flex; justify-content:space-between; align-items:center; gap:10px;
+    background:#0b0d11; border-radius:8px; padding:9px 12px; margin-bottom:8px; font-size:13px;
+  }
 
   /* plan badges */
   .plan { padding:2px 8px; border-radius:8px; font-size:11px; font-weight:700; }
@@ -147,7 +164,7 @@
 <header>
   <h1>لوحة تحكم SanedPro</h1>
   <span class="badge">الترخيص</span>
-  <span class="badge dv">v2.0</span>
+  <span class="badge dv">v2.1</span>
   <span class="conn" id="conn">●</span>
 </header>
 
@@ -167,10 +184,24 @@
     <div class="stat dgr"><div class="v" id="s-revoked">–</div><div class="l">مفاتيح ملغاة</div></div>
     <div class="stat wr"><div class="v" id="s-expiring">–</div><div class="l">تنتهي خلال 7 أيام</div></div>
     <div class="stat"><div class="v" id="s-devices">–</div><div class="l">أجهزة مرتبطة</div></div>
+    <div class="stat bl"><div class="v" id="s-active-today">–</div><div class="l">مفاتيح نشطة اليوم</div></div>
+    <div class="stat"><div class="v" id="s-events-today">–</div><div class="l">أحداث اليوم</div></div>
+    <div class="stat wr"><div class="v" id="s-last" style="font-size:20px">–</div><div class="l">آخر حدث</div></div>
   </div>
   <div class="card">
-    <h2>آخر الأحداث</h2>
-    <div id="dash-recent"></div>
+    <h2>نشاط آخر 7 أيام <span class="muted">(من آخر 100 حدث مسجل)</span></h2>
+    <div id="chart7" class="chart"><div class="muted">جارٍ التحميل…</div></div>
+  </div>
+  <div class="card">
+    <h2>⏳ تنتهي خلال 7 أيام</h2>
+    <div id="expiring-list"><div class="muted">لا شيء.</div></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">آخر الأحداث</h2>
+      <label class="ck"><input type="checkbox" id="auto-refresh" checked> تحديث تلقائي كل 30 ثانية</label>
+    </div>
+    <div id="dash-recent" style="margin-top:12px"></div>
   </div>
 </main>
 
@@ -231,8 +262,29 @@
 <!-- ===== السجل ===== -->
 <main id="m-log">
   <section class="card">
-    <h2>سجل النشاط (آخر 100 حدث)</h2>
-    <button class="ghost sm" onclick="loadLog()">🔄 تحديث</button>
+    <h2>سجل النشاط (<span id="log-count">–</span>)</h2>
+    <div class="search-bar">
+      <input id="log-search" placeholder="🔍 ابحث بالمفتاح أو التفاصيل أو النوع" oninput="renderLog()">
+      <select id="log-type" onchange="renderLog()">
+        <option value="">كل الأنواع</option>
+        <option value="activate">تفعيل</option>
+        <option value="refresh">تجديد</option>
+        <option value="create">إنشاء</option>
+        <option value="revoke">إلغاء</option>
+        <option value="unrevoke">استعادة</option>
+        <option value="delete">حذف</option>
+        <option value="undevice">فك جهاز</option>
+        <option value="edit">تعديل</option>
+      </select>
+      <select id="log-range" onchange="renderLog()">
+        <option value="">كل الوقت</option>
+        <option value="hour">آخر ساعة</option>
+        <option value="day">اليوم</option>
+        <option value="week">آخر 7 أيام</option>
+      </select>
+      <label class="ck"><input type="checkbox" id="log-group" checked onchange="renderLog()"> تجميع المتكرر</label>
+      <button class="ghost sm" onclick="loadLog()">🔄 تحديث</button>
+    </div>
     <div id="log-list" style="margin-top:12px">
       <div class="muted">لا يوجد سجل بعد.</div>
     </div>
@@ -272,8 +324,74 @@ const $ = (id) => document.getElementById(id);
 const fmt = (ts) => ts ? new Date(ts).toLocaleString('ar') : 'دائم';
 const daysLeft = (ts) => ts ? Math.max(0, Math.ceil((ts - Date.now()) / 86400000)) : Infinity;
 
+/* تعقيم HTML — كل النصوص القادمة من السيرفر/العملاء تُعرض كنص لا كود */
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* وقت نسبي عربي (قبل 5 دقائق…) */
+function fmtRel(ts) {
+  const d = Date.now() - ts;
+  if (!(d > 0)) return 'الآن';
+  const s = Math.floor(d / 1000);
+  if (s < 45) return 'الآن';
+  const m = Math.floor(s / 60);
+  if (m < 2) return 'قبل دقيقة';
+  if (m < 60) return m < 11 ? `قبل ${m} دقائق` : `قبل ${m} دقيقة`;
+  const h = Math.floor(m / 60);
+  if (h < 2) return 'قبل ساعة';
+  if (h < 24) return h < 11 ? `قبل ${h} ساعات` : `قبل ${h} ساعة`;
+  const dd = Math.floor(h / 24);
+  if (dd < 2) return 'قبل يوم';
+  return dd < 11 ? `قبل ${dd} أيام` : `قبل ${dd} يوماً`;
+}
+
+/* تسميات عربية لأنواع الأحداث */
+const KIND_LABEL = {
+  activate: 'تفعيل', refresh: 'تجديد', create: 'إنشاء', revoke: 'إلغاء',
+  unrevoke: 'استعادة', delete: 'حذف', undevice: 'فك جهاز', edit: 'تعديل',
+};
+const KIND_KNOWN = Object.keys(KIND_LABEL);
+
+/* تفاصيل مقروءة بشرياً */
+function humanDetail(l) {
+  const d = String(l.detail || '');
+  if (l.kind === 'activate' && d.startsWith('key='))
+    return 'مفتاح <span class="ltr">' + esc(d.slice(4)) + '</span>';
+  if (l.kind === 'refresh' && d.startsWith('license='))
+    return 'ترخيص <span class="ltr">' + esc(d.slice(8, 16)) + '…</span>';
+  if (l.kind === 'create' && d.startsWith('plan='))
+    return 'الخطة: <b>' + esc(d.slice(5)) + '</b>';
+  return esc(d);
+}
+
+/* تجميع الأحداث المتكررة المتتالية (نفس النوع + نفس التفاصيل) */
+function groupLog(list) {
+  const out = [];
+  for (const l of list) {
+    const p = out[out.length - 1];
+    if (p && p.kind === l.kind && (p.detail || '') === (l.detail || '')) {
+      p._count = (p._count || 1) + 1;
+    } else {
+      out.push({ ...l, _count: 1 });
+    }
+  }
+  return out;
+}
+
+/* صف سجل واحد */
+function logItemHTML(l) {
+  const lab = KIND_LABEL[l.kind] || l.kind;
+  const cls = KIND_KNOWN.includes(l.kind) ? l.kind : '';
+  const cnt = l._count > 1
+    ? ` <span class="cnt" title="حدث متكرر ${l._count} مرة">×${l._count}</span>` : '';
+  return `<div class="log-item"><span class="t"><span class="ltr">${fmt(l.ts)}</span><br><span class="rel">${fmtRel(l.ts)}</span></span><span class="k ${cls}">${esc(lab)}</span>${cnt}<span class="d" dir="auto" title="${esc(l.detail || '')}">${humanDetail(l)}</span></div>`;
+}
+
 let allLic = [];
 let allDev = [];
+let allLog = [];
 
 /* === tabs === */
 document.querySelectorAll('.tab').forEach(t => {
@@ -329,6 +447,53 @@ async function api(path, opts = {}) {
 }
 
 /* === stats === */
+/* رسم أعمدة آخر 7 أيام من السجل */
+function renderChart(lg) {
+  const el = $('chart7');
+  if (!el) return;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(today); d.setDate(d.getDate() - i); days.push(d);
+  }
+  const counts = days.map(() => 0);
+  for (const l of lg) {
+    const t = new Date(l.ts); t.setHours(0, 0, 0, 0);
+    const idx = days.findIndex(d => d.getTime() === t.getTime());
+    if (idx >= 0) counts[idx]++;
+  }
+  const max = Math.max(1, ...counts);
+  el.innerHTML = days.map((d, i) => {
+    const lab = d.toLocaleDateString('ar-u-nu-latn', { day: 'numeric', month: 'short' });
+    const isToday = i === 6;
+    return `<div class="bar-wrap" title="${counts[i]} حدث"><div class="bar-val">${counts[i] || ''}</div><div class="bar" style="height:${Math.max(3, Math.round(counts[i] / max * 84))}px;${isToday ? 'background:var(--acc)' : ''}"></div><div class="bar-lab${isToday ? ' rel' : ''}">${lab}</div></div>`;
+  }).join('');
+}
+
+/* قائمة المفاتيح المنتهية خلال 7 أيام */
+function renderExpiring() {
+  const el = $('expiring-list');
+  if (!el) return;
+  const list = allLic
+    .filter(l => !l.revoked && l.expiresAt && daysLeft(l.expiresAt) <= 7)
+    .sort((a, b) => a.expiresAt - b.expiresAt);
+  if (!list.length) {
+    el.innerHTML = '<div class="muted">لا مفاتيح تنتهي خلال 7 أيام.</div>';
+    return;
+  }
+  el.innerHTML = list.map(l =>
+    `<div class="exp-row"><span><code class="ltr">${esc(l.key)}</code> <span class="muted">${esc(l.note || '')}</span></span><span class="exp-soon">${daysLeft(l.expiresAt)} يوم</span><button class="ghost sm" onclick="gotoLic('${esc(l.key)}')">عرض</button></div>`
+  ).join('');
+}
+
+/* الانتقال لمفتاح محدد في تبويب المفاتيح */
+function gotoLic(key) {
+  $('lic-search').value = key;
+  const tab = document.querySelector('[data-tab="licenses"]');
+  if (tab) tab.click();
+  renderLic();
+}
+
 async function loadStats() {
   try {
     const s = await api('/admin/stats');
@@ -340,9 +505,24 @@ async function loadStats() {
     $('conn').className = 'conn ok';
     $('conn').textContent = '● متصل';
     const lg = await api('/admin/log');
-    $('dash-recent').innerHTML = lg.slice(0, 8).map(l =>
-      `<div class="log-item"><span class="t">${fmt(l.ts)}</span><span class="k ${l.kind}">${l.kind}</span><span>${l.detail || ''}</span></div>`
-    ).join('') || '<div class="muted">لا أحداث بعد.</div>';
+    allLog = lg;
+    // إحصائيات اليوم + آخر حدث (من آخر 100 حدث)
+    const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+    const t0 = startToday.getTime();
+    const todayEvents = lg.filter(l => l.ts >= t0);
+    $('s-events-today').textContent = todayEvents.length;
+    const activeKeys = new Set(
+      todayEvents.filter(l => l.kind === 'activate' || l.kind === 'refresh').map(l => l.detail || '')
+    );
+    $('s-active-today').textContent = activeKeys.size;
+    const lastEl = $('s-last');
+    if (lg.length) { lastEl.textContent = fmtRel(lg[0].ts); lastEl.title = fmt(lg[0].ts); }
+    else { lastEl.textContent = '–'; lastEl.title = ''; }
+    renderChart(lg);
+    if (!allLic.length) await loadLic();
+    renderExpiring();
+    const grouped = groupLog(lg);
+    $('dash-recent').innerHTML = grouped.slice(0, 8).map(logItemHTML).join('') || '<div class="muted">لا أحداث بعد.</div>';
   } catch (e) {
     if (e.message !== '401') { $('conn').className = 'conn err'; $('conn').textContent = '● خطأ اتصال'; }
   }
@@ -382,12 +562,12 @@ function renderLic() {
       : '<span class="active">فعّال</span>';
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><code>${l.key}</code></td>
-      <td><span class="plan ${l.plan}">${l.plan}</span></td>
+      <td><code class="ltr">${esc(l.key)}</code></td>
+      <td><span class="plan ${esc(l.plan)}">${esc(l.plan)}</span></td>
       <td>${l.maxDevices}</td>
-      <td>${l.expiresAt ? fmt(l.expiresAt) : '—'}</td>
+      <td>${l.expiresAt ? `<span class="ltr">${fmt(l.expiresAt)}</span>` : '—'}</td>
       <td>${state}</td>
-      <td>${l.note || ''}</td>
+      <td>${esc(l.note || '')}</td>
       <td style="white-space:nowrap">
         <button class="ghost sm" onclick="showDevices('${l.id}')">أجهزة (${l.maxDevices})</button>
         ${l.revoked
@@ -485,10 +665,10 @@ function renderDev() {
   for (const d of list) {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${d.device_label || '—'}</td>
-      <td><code style="font-size:10px">${d.device_hash.slice(0, 24)}…</code></td>
-      <td><code>${d.licenseKey}</code></td>
-      <td>${d.last_seen ? fmt(d.last_seen) : fmt(d.activated_at)}</td>
+      <td>${esc(d.device_label || '—')}</td>
+      <td><code style="font-size:10px">${esc(d.device_hash.slice(0, 24))}…</code></td>
+      <td><code class="ltr">${esc(d.licenseKey)}</code></td>
+      <td><span class="ltr">${fmt(d.last_seen || d.activated_at)}</span> <span class="rel">${fmtRel(d.last_seen || d.activated_at)}</span></td>
       <td><button class="warn sm" onclick="unbind('${d.license_id}','${d.device_hash}')">فك الربط</button></td>`;
     rows.appendChild(tr);
   }
@@ -519,9 +699,9 @@ async function showDevices(id) {
         div.className = 'dev-row';
         div.innerHTML = `
           <div class="dev-info">
-            <div><b>${a.device_label || 'جهاز بدون اسم'}</b></div>
-            <div><code>${a.device_hash.slice(0, 24)}…</code></div>
-            <div class="muted">آخر اتصال: ${a.last_seen ? fmt(a.last_seen) : fmt(a.activated_at)}</div>
+            <div><b>${esc(a.device_label || 'جهاز بدون اسم')}</b></div>
+            <div><code>${esc(a.device_hash.slice(0, 24))}…</code></div>
+            <div class="muted">آخر اتصال: <span class="ltr">${fmt(a.last_seen || a.activated_at)}</span> (${fmtRel(a.last_seen || a.activated_at)})</div>
           </div>
           <button class="warn sm" onclick="unbind('${id}','${a.device_hash}');closeModal()">فك</button>`;
         c.appendChild(div);
@@ -536,11 +716,31 @@ $('modal-bg').onclick = (e) => { if (e.target === $('modal-bg')) closeModal(); }
 /* === log === */
 async function loadLog() {
   try {
-    const lg = await api('/admin/log');
-    $('log-list').innerHTML = lg.map(l =>
-      `<div class="log-item"><span class="t">${fmt(l.ts)}</span><span class="k ${l.kind}">${l.kind}</span><span>${l.detail || ''}</span></div>`
-    ).join('') || '<div class="muted">لا يوجد سجل بعد.</div>';
+    allLog = await api('/admin/log');
+    renderLog();
   } catch (e) { /* silent */ }
+}
+
+function renderLog() {
+  const listEl = $('log-list');
+  if (!listEl) return;
+  const q = ($('log-search').value || '').toLowerCase();
+  const typeF = $('log-type').value;
+  const rangeF = $('log-range').value;
+  const doGroup = $('log-group').checked;
+  const now = Date.now();
+  const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+  let list = allLog;
+  if (typeF) list = list.filter(l => l.kind === typeF);
+  if (rangeF === 'hour') list = list.filter(l => l.ts >= now - 3600000);
+  else if (rangeF === 'day') list = list.filter(l => l.ts >= startToday.getTime());
+  else if (rangeF === 'week') list = list.filter(l => l.ts >= now - 7 * 86400000);
+  if (q) list = list.filter(l =>
+    (l.kind + ' ' + (KIND_LABEL[l.kind] || '') + ' ' + (l.detail || '')).toLowerCase().includes(q)
+  );
+  const shown = doGroup ? groupLog(list) : list.map(l => ({ ...l, _count: 1 }));
+  $('log-count').textContent = shown.length + (doGroup && shown.length !== list.length ? ` صف (من ${list.length} حدث)` : ' حدث');
+  listEl.innerHTML = shown.map(logItemHTML).join('') || '<div class="muted">لا أحداث مطابقة.</div>';
 }
 
 /* === load all === */
@@ -558,7 +758,15 @@ async function loadAll() {
 /* init */
 $('token2').value = localStorage.getItem('adminToken') || '';
 if (token()) loadAll();
-setInterval(() => { if (token()) loadStats(); }, 30000);
+/* تحديث تلقائي كل 30 ثانية (لوحة المعلومات + السجل إن كان مفتوحاً) — يُعطَّل من خانة التفعيل */
+setInterval(() => {
+  if (!token()) return;
+  const ar = $('auto-refresh');
+  if (ar && !ar.checked) return;
+  loadStats();
+  const active = document.querySelector('.tab.on');
+  if (active && active.dataset.tab === 'log') loadLog();
+}, 30000);
 </script>
 </body>
 </html>
