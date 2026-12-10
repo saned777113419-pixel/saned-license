@@ -1,1 +1,1 @@
-{"name":"saned-license","version":"1.0.0","main":"src/server.js","engines":{"node":">=18"},"scripts":{"start":"node src/server.js"},"dependencies":{"pg":"^8.13.0"}}
+{"name":"saned-license","version":"1.0.0","main":"src/server.js","engines":{"node":">=18"},"scripts":{"start":"node src/server.js"}}
