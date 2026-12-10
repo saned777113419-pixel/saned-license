@@ -8,12 +8,21 @@ const path = require('node:path');
 const pgstore = require('./pgstore');
 const { loadKeys } = require('./keys');
 const { signToken, verifyToken, hashDevice, randomKey } = require('./license');
+const { validateLicenseEdit } = require('./license-edit');
+const { createBackup, validateBackup, MAX_ACTIVITY_LOG } = require('./backup');
 
+const MAX_BACKUP_BODY_BYTES = 2 * 1024 * 1024;
 const PORT = Number(process.env.PORT || 8787);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const TOKEN_TTL_MS = Number(process.env.TOKEN_TTL_DAYS || 7) * 86400000;
 const OFFLINE_GRACE_MS = Number(process.env.OFFLINE_GRACE_DAYS || 3) * 86400000;
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '2lqhyo7uvtnizp41asgmr0593xbk8w6cjefd';
+// صحة الجهاز: online أقل من دقيقتين، idle من دقيقتين إلى أقل من 10 دقائق، offline بعد ذلك.
+const DEVICE_ONLINE_MS = 2 * 60 * 1000;
+const DEVICE_IDLE_MS = 10 * 60 * 1000;
+const LEGACY_ADMIN_TOKEN = '2lqhyo7uvtnizp41asgmr0593xbk8w6cjefd';
+
+// أولوية المصادقة: متغير البيئة، ثم الرمز الدائم في Postgres، ثم القديم للتوافق.
+let adminAuth = { source: 'legacy', token: LEGACY_ADMIN_TOKEN };
 
 const keys = loadKeys(DATA_DIR);
 
@@ -25,7 +34,38 @@ async function initDb() {
   const sqlPath = path.join(__dirname, '..', 'migrations', '001_init.sql');
   const sql = fs.readFileSync(sqlPath, 'utf8');
   await pool.query(sql);
+  await loadAdminAuth();
   console.log('[db] Postgres جاهز (الجداول مُهيّأة)');
+  console.log('[admin] token source:', adminAuth.source);
+}
+
+async function loadAdminAuth() {
+  const envToken = String(process.env.ADMIN_TOKEN || '');
+  if (envToken) {
+    adminAuth = { source: 'env', token: envToken };
+    return;
+  }
+  const dbToken = await pgstore.getSetting('admin_token');
+  adminAuth = dbToken
+    ? { source: 'db', token: dbToken }
+    : { source: 'legacy', token: LEGACY_ADMIN_TOKEN };
+}
+
+function adminSecurityStatus() {
+  return {
+    ok: true,
+    token_source: adminAuth.source,
+    masked_last4: adminAuth.token.slice(-4),
+    environment_override: adminAuth.source === 'env',
+  };
+}
+
+function isAdminRequest(req) {
+  const h = String(req.headers.authorization || '');
+  if (!h.startsWith('Bearer ')) return false;
+  const supplied = Buffer.from(h.slice(7));
+  const expected = Buffer.from(adminAuth.token);
+  return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
 }
 
 function json(res, code, obj) {
@@ -34,16 +74,37 @@ function json(res, code, obj) {
   return res.end(body);
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = 65536) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
-    req.on('data', (c) => {
-      size += c.length;
-      if (size > 65536) { reject(new Error('body too large')); req.destroy(); return; }
-      chunks.push(c);
+    const declaredSize = Number(req.headers['content-length'] || 0);
+    if (declaredSize > maxBytes) {
+      const error = new Error('body too large');
+      error.statusCode = 413;
+      // نستهلك الطلب بلا تخزين بدل قطع الاتصال قبل وصول استجابة JSON.
+      req.resume();
+      reject(error);
+      return;
+    }
+    req.on('data', (chunk) => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        const error = new Error('body too large');
+        error.statusCode = 413;
+        reject(error);
+        return;
+      }
       try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
       catch { reject(new Error('invalid json')); }
     });
@@ -57,6 +118,15 @@ function issueToken(lic, deviceHash) {
   const licExp = perpetual ? 0 : (lic.expiresAt || (now + lic.durationDays * 86400000));
   const exp = perpetual ? (now + TOKEN_TTL_MS) : Math.min(licExp, now + TOKEN_TTL_MS);
   return signToken({ v: 1, sub: lic.id, plan: lic.plan, feat: lic.features, dev: deviceHash, licExp, iat: now, exp }, keys.privateKey);
+}
+
+function deviceStatus(lastSeen, now = Date.now()) {
+  const seen = Number(lastSeen);
+  if (!Number.isFinite(seen) || seen <= 0) return 'offline';
+  const age = Math.max(0, now - seen);
+  if (age < DEVICE_ONLINE_MS) return 'online';
+  if (age < DEVICE_IDLE_MS) return 'idle';
+  return 'offline';
 }
 
 async function handle(req, res) {
@@ -116,14 +186,51 @@ async function handle(req, res) {
   }
 
   if (url.pathname.startsWith('/admin')) {
-    const h = String(req.headers.authorization || '');
-    let isAdmin = false;
-    if (process.env.ADMIN_TOKEN && h.startsWith('Bearer ')) {
-      try { isAdmin = crypto.timingSafeEqual(Buffer.from(h.slice(7)), Buffer.from(process.env.ADMIN_TOKEN)); } catch {}
-    } else if (!process.env.ADMIN_TOKEN) {
-      try { isAdmin = h.startsWith('Bearer ') && crypto.timingSafeEqual(Buffer.from(h.slice(7)), Buffer.from(ADMIN_TOKEN)); } catch {}
+    if (!isAdminRequest(req)) return json(res, 401, { error: 'unauthorized' });
+
+    if (route === 'GET /admin/security/status') {
+      return json(res, 200, adminSecurityStatus());
     }
-    if (!isAdmin) return json(res, 401, { error: 'unauthorized' });
+    if (route === 'POST /admin/security/rotate-token') {
+      const previousSource = adminAuth.source;
+      const envToken = String(process.env.ADMIN_TOKEN || '');
+      const newToken = crypto.randomBytes(24).toString('hex');
+      await pgstore.setSetting('admin_token', newToken);
+      adminAuth = envToken
+        ? { source: 'env', token: envToken }
+        : { source: 'db', token: newToken };
+      // لا تُسجّل قيمة الرمز ولا أي جزء منه في سجل النشاط.
+      await pgstore.logActivity('admin_token_rotate', 'stored=postgres;previous_source=' + previousSource);
+      const environmentNote = envToken
+        ? 'ADMIN_TOKEN مضبوط في البيئة وهو ما يزال الرمز المقبول. حُفظ الرمز الجديد في Postgres، ولن يُستخدم حتى إزالة متغير البيئة وإعادة تشغيل الخادم.'
+        : '';
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, {
+        ok: true,
+        rotated: true,
+        // يُعاد مرة واحدة ليحفظه عميل الإدارة؛ لا يظهر في status أو السجلات.
+        token: newToken,
+        masked: '...' + newToken.slice(-4),
+        token_source: adminAuth.source,
+        environment_note: environmentNote,
+      });
+    }
+
+    if (route === 'GET /admin/backup/export') {
+      // لا تُقرأ متغيرات البيئة أو مفاتيح التوقيع هنا؛ createBackup ينسخ حقولاً مسموحة فقط.
+      const [licenses, activations, activityLog] = await Promise.all([
+        pgstore.listLicenses(),
+        pgstore.listActivations(),
+        pgstore.recentLog(MAX_ACTIVITY_LOG),
+      ]);
+      return json(res, 200, createBackup(licenses, activations, activityLog));
+    }
+    if (route === 'POST /admin/backup/import') {
+      const input = await readBody(req, MAX_BACKUP_BODY_BYTES);
+      const { backup, options } = validateBackup(input);
+      const summary = await pgstore.restoreBackup(backup, options);
+      return json(res, 200, { ok: true, version: backup.version, ...summary });
+    }
 
     if (route === 'POST /admin/licenses') {
       const b = await readBody(req);
@@ -144,6 +251,42 @@ async function handle(req, res) {
     }
     if (route === 'GET /admin/licenses') {
       return json(res, 200, await pgstore.listLicenses());
+    }
+    if (route === 'GET /admin/devices') {
+      const now = Date.now();
+      const devices = await pgstore.listDevices();
+      return json(res, 200, devices.map(d => ({ ...d, status: deviceStatus(d.last_seen, now) })));
+    }
+    const mEdit = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/edit$/);
+    if (req.method === 'POST' && mEdit) {
+      const b = await readBody(req);
+      const result = validateLicenseEdit(b);
+      if (!result.ok) return json(res, 400, { error: result.error });
+      const updated = await pgstore.updateLicense(mEdit[1], result.patch);
+      if (!updated) return json(res, 404, { error: 'license not found' });
+      await pgstore.logActivity('edit', mEdit[1]);
+      return json(res, 200, updated);
+    }
+    const mDuplicate = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/duplicate$/);
+    if (req.method === 'POST' && mDuplicate) {
+      const source = await pgstore.getLicenseById(mDuplicate[1]);
+      if (!source) return json(res, 404, { error: 'license not found' });
+      const prefix = String(source.key || 'SND').split('-')[0] || 'SND';
+      const duplicate = {
+        id: crypto.randomUUID(),
+        key: randomKey(prefix),
+        plan: source.plan,
+        features: Array.isArray(source.features) ? [...source.features] : [],
+        maxDevices: source.maxDevices,
+        durationDays: source.durationDays,
+        createdAt: Date.now(),
+        expiresAt: source.expiresAt,
+        revoked: !!source.revoked,
+        note: source.note || '',
+      };
+      await pgstore.saveLicense(duplicate);
+      await pgstore.logActivity('duplicate', mDuplicate[1]);
+      return json(res, 201, duplicate);
     }
     const mRevoke = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/revoke$/);
     if (req.method === 'POST' && mRevoke) {
@@ -182,6 +325,10 @@ async function handle(req, res) {
       const expiring = all.filter(l => !l.revoked && l.expiresAt && l.expiresAt < Date.now() + 604800000).length;
       return json(res, 200, { total, active, revoked, devices, expiring });
     }
+    if (req.method === 'GET' && url.pathname === '/admin/activity-summary') {
+      const days = Math.min(30, Math.max(1, Math.trunc(Number(url.searchParams.get('days'))) || 7));
+      return json(res, 200, await pgstore.activitySummary(days));
+    }
     if (req.method === 'GET' && url.pathname === '/admin/log') {
       return json(res, 200, await pgstore.recentLog(100));
     }
@@ -192,7 +339,7 @@ async function handle(req, res) {
 }
 
 const server = http.createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 400, { error: String(e.message || e) }));
+  handle(req, res).catch((e) => json(res, Number(e.statusCode) || 400, { error: String(e.message || e) }));
 });
 
 (async () => {
