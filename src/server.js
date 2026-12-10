@@ -1,34 +1,37 @@
 ﻿'use strict';
-// سيرفر الترخيص: تفعيل مفتاح، إصدار توكن Ed25519، تجديد، إلغاء — تخزين JSON بلا اعتماديات
+// سيرفر الترخيص v2 — تخزين Postgres خارجي + مفاتيح Ed25519 من متغيرات البيئة.
+// بلا أي اعتماد على اللابتوب أو ملفات محلية: كل الحالة في Postgres على Northflank.
 const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const store = require('./store');
-const { ensureKeyPair, signToken, verifyToken, hashDevice, randomKey } = require('./license');
+const pgstore = require('./pgstore');
+const { loadKeys } = require('./keys');
+const { signToken, verifyToken, hashDevice, randomKey } = require('./license');
 
 const PORT = Number(process.env.PORT || 8787);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const TOKEN_TTL_MS = Number(process.env.TOKEN_TTL_DAYS || 7) * 86400000;
 const OFFLINE_GRACE_MS = Number(process.env.OFFLINE_GRACE_DAYS || 3) * 86400000;
-
-const db = store.openDb(path.join(DATA_DIR, 'licenses.json'));
-const keys = ensureKeyPair(DATA_DIR);
-
-function adminToken() {
-  const f = path.join(DATA_DIR, 'admin_token.txt');
-  if (fs.existsSync(f)) return fs.readFileSync(f, 'utf-8').trim();
-  const t = crypto.randomBytes(24).toString('hex');
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(f, t, { mode: 0o600 });
-  return t;
-}
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '2lqhyo7uvtnizp41asgmr0593xbk8w6cjefd';
+
+const keys = loadKeys(DATA_DIR);
+
+async function initDb() {
+  const cs = process.env.DATABASE_URL;
+  if (!cs) throw new Error('DATABASE_URL غير مضبوط — السيرفر يتطلب Postgres خارجي');
+  pgstore.init(cs);
+  const pool = pgstore.getPool();
+  const sqlPath = path.join(__dirname, '..', 'migrations', '001_init.sql');
+  const sql = fs.readFileSync(sqlPath, 'utf8');
+  await pool.query(sql);
+  console.log('[db] Postgres جاهز (الجداول مُهيّأة)');
+}
 
 function json(res, code, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
-  res.end(body);
+  return res.end(body);
 }
 
 function readBody(req) {
@@ -60,7 +63,14 @@ async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const route = `${req.method} ${url.pathname}`;
 
-  if (route === 'GET /health') return json(res, 200, { ok: true, t: Date.now() });
+  if (route === 'GET /health') {
+    let dbOk = false;
+    try {
+      const pool = pgstore.getPool();
+      if (pool) { await pool.query('SELECT 1'); dbOk = true; }
+    } catch {}
+    return json(res, dbOk ? 200 : 503, { ok: dbOk, db: dbOk ? 'postgres' : 'down', t: Date.now() });
+  }
   if (route === 'GET /pubkey') {
     return json(res, 200, { publicKey: keys.publicKey, tokenTtlMs: TOKEN_TTL_MS, offlineGraceMs: OFFLINE_GRACE_MS });
   }
@@ -73,19 +83,19 @@ async function handle(req, res) {
   if (route === 'POST /activate') {
     const b = await readBody(req);
     if (!b.key || !b.device_id) return json(res, 400, { error: 'key and device_id required' });
-    const lic = store.getLicenseByKey(db, String(b.key).trim().toUpperCase());
+    const lic = await pgstore.getLicenseByKey(String(b.key).trim().toUpperCase());
     if (!lic) return json(res, 404, { error: 'invalid key' });
     if (lic.revoked) return json(res, 403, { error: 'revoked' });
     const now = Date.now();
     if (lic.expiresAt && lic.expiresAt < now) return json(res, 403, { error: 'expired' });
     const dh = hashDevice(b.device_id);
-    const acts = store.activations(db, lic.id);
+    const acts = await pgstore.activations(lic.id);
     const existing = acts.find((a) => a.device_hash === dh);
     if (!existing && acts.length >= lic.maxDevices) {
       return json(res, 409, { error: 'device limit reached', maxDevices: lic.maxDevices });
     }
-    store.upsertActivation(db, lic.id, dh, String(b.device_label || '').slice(0, 120));
-    store.logActivity(db, 'activate', 'key=' + String(b.key).slice(0, 8) + '…');
+    await pgstore.upsertActivation(lic.id, dh, String(b.device_label || '').slice(0, 120));
+    await pgstore.logActivity('activate', 'key=' + String(b.key).slice(0, 8) + '…');
     return json(res, 200, { token: issueToken(lic, dh), plan: lic.plan, features: lic.features });
   }
 
@@ -96,20 +106,22 @@ async function handle(req, res) {
     if (!b.device_id || hashDevice(b.device_id) !== payload.dev) {
       return json(res, 403, { error: 'device mismatch' });
     }
-    const lic = store.getLicenseById(db, payload.sub);
+    const lic = await pgstore.getLicenseById(payload.sub);
     if (!lic || lic.revoked) return json(res, 403, { error: 'revoked' });
     const now = Date.now();
     if (lic.expiresAt && lic.expiresAt < now) return json(res, 403, { error: 'expired' });
-    store.updateLastSeen(db, lic.id, payload.dev);
-    store.logActivity(db, 'refresh', 'license=' + payload.sub);
+    await pgstore.updateLastSeen(lic.id, payload.dev);
+    await pgstore.logActivity('refresh', 'license=' + payload.sub);
     return json(res, 200, { token: issueToken(lic, payload.dev), plan: lic.plan, features: lic.features });
   }
 
   if (url.pathname.startsWith('/admin')) {
     const h = String(req.headers.authorization || '');
     let isAdmin = false;
-    if (h.startsWith('Bearer ')) {
-      try { isAdmin = crypto.timingSafeEqual(Buffer.from(h.slice(7)), Buffer.from(ADMIN_TOKEN)); } catch {}
+    if (process.env.ADMIN_TOKEN && h.startsWith('Bearer ')) {
+      try { isAdmin = crypto.timingSafeEqual(Buffer.from(h.slice(7)), Buffer.from(process.env.ADMIN_TOKEN)); } catch {}
+    } else if (!process.env.ADMIN_TOKEN) {
+      try { isAdmin = h.startsWith('Bearer ') && crypto.timingSafeEqual(Buffer.from(h.slice(7)), Buffer.from(ADMIN_TOKEN)); } catch {}
     }
     if (!isAdmin) return json(res, 401, { error: 'unauthorized' });
 
@@ -126,52 +138,52 @@ async function handle(req, res) {
         expiresAt: b.duration_days === 0 ? null : Date.now() + Number(b.duration_days || 30) * 86400000,
         note: String(b.note || ''),
       };
-      store.saveLicense(db, lic);
-      store.logActivity(db, 'create', 'plan=' + lic.plan);
+      await pgstore.saveLicense(lic);
+      await pgstore.logActivity('create', 'plan=' + lic.plan);
       return json(res, 201, lic);
     }
     if (route === 'GET /admin/licenses') {
-      return json(res, 200, store.listLicenses(db));
+      return json(res, 200, await pgstore.listLicenses());
     }
     const mRevoke = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/revoke$/);
     if (req.method === 'POST' && mRevoke) {
-      store.setRevoked(db, mRevoke[1], true);
-      store.logActivity(db, 'revoke', mRevoke[1]);
+      await pgstore.setRevoked(mRevoke[1], true);
+      await pgstore.logActivity('revoke', mRevoke[1]);
       return json(res, 200, { ok: true });
     }
     const mUnrevoke = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/unrevoke$/);
     if (req.method === 'POST' && mUnrevoke) {
-      store.setRevoked(db, mUnrevoke[1], false);
-      store.logActivity(db, 'unrevoke', mUnrevoke[1]);
+      await pgstore.setRevoked(mUnrevoke[1], false);
+      await pgstore.logActivity('unrevoke', mUnrevoke[1]);
       return json(res, 200, { ok: true });
     }
     const mDel = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/delete$/);
     if (req.method === 'DELETE' && mDel) {
-      store.deleteLicense(db, mDel[1]);
-      store.logActivity(db, 'delete', mDel[1]);
+      await pgstore.deleteLicense(mDel[1]);
+      await pgstore.logActivity('delete', mDel[1]);
       return json(res, 200, { ok: true });
     }
     const mActs = url.pathname.match(/^\/admin\/licenses\/([^/]+)\/activations$/);
     if (req.method === 'GET' && mActs) {
-      return json(res, 200, store.activations(db, mActs[1]));
+      return json(res, 200, await pgstore.activations(mActs[1]));
     }
     const mDelAct = url.pathname.match(/^\/admin\/activations\/([^/]+)\/([^/]+)$/);
     if (req.method === 'DELETE' && mDelAct) {
-      store.removeActivation(db, mDelAct[1], mDelAct[2]);
-      store.logActivity(db, 'undevice', mDelAct[1]);
+      await pgstore.removeActivation(mDelAct[1], mDelAct[2]);
+      await pgstore.logActivity('undevice', mDelAct[1]);
       return json(res, 200, { ok: true });
     }
     if (req.method === 'GET' && url.pathname === '/admin/stats') {
-      const all = store.listLicenses(db);
+      const all = await pgstore.listLicenses();
       const total = all.length;
       const active = all.filter(l => !l.revoked).length;
       const revoked = all.filter(l => l.revoked).length;
-      const devices = Object.keys(db.data.activations || {}).length;
+      const devices = await pgstore.countActivations();
       const expiring = all.filter(l => !l.revoked && l.expiresAt && l.expiresAt < Date.now() + 604800000).length;
       return json(res, 200, { total, active, revoked, devices, expiring });
     }
     if (req.method === 'GET' && url.pathname === '/admin/log') {
-      return json(res, 200, (db.data.activity_log || []).slice(0, 100));
+      return json(res, 200, await pgstore.recentLog(100));
     }
     return json(res, 404, { error: 'unknown admin route' });
   }
@@ -183,7 +195,20 @@ const server = http.createServer((req, res) => {
   handle(req, res).catch((e) => json(res, 400, { error: String(e.message || e) }));
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`license server on http://0.0.0.0:${PORT}`);
-  console.log(`admin token file: ${path.join(DATA_DIR, 'admin_token.txt')}`);
+(async () => {
+  try {
+    await initDb();
+    console.log('[keys] source:', keys.source);
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`license server (Postgres) on http://0.0.0.0:${PORT}`);
+    });
+  } catch (e) {
+    console.error('[fatal] فشل تهيئة قاعدة البيانات:', e.message);
+    process.exit(1);
+  }
+})();
+
+process.on('SIGTERM', async () => {
+  try { await pgstore.getPool().end(); } catch {}
+  process.exit(0);
 });
