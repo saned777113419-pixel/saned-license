@@ -8,7 +8,8 @@ const path = require('node:path');
 const pgstore = require('./pgstore');
 const { loadKeys } = require('./keys');
 const { signToken, verifyToken, hashDevice, randomKey } = require('./license');
-const { validateLicenseEdit } = require('./license-edit');
+const { validateLicenseEdit, validateLicenseCreate } = require('./license-edit');
+const { authenticateSignedDevice } = require('./device-auth');
 const { createBackup, validateBackup, MAX_ACTIVITY_LOG } = require('./backup');
 const {
   PACKAGE_NAME: RELEASE_PACKAGE,
@@ -294,24 +295,17 @@ async function readAdminTelemetryDevices(now = Date.now()) {
   });
 }
 
-// مصادقة موحّدة لسياسات الميزات: توقيف صالح زمنياً + جهاز مرتبط فعلاً + ترخيص فعّال.
+// مصادقة موحّدة لأجهزة السائقين: توقيع سليم + ربط فعلي بالجهاز + ترخيص غير ملغى وغير منتهٍ.
 async function authenticateRemoteFeatureDevice(token, deviceId) {
-  let payload = null;
-  try { payload = verifyToken(token, keys.publicKey); } catch {}
-  if (!payload || typeof payload.sub !== 'string' || typeof payload.dev !== 'string'
-      || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now()) {
-    return { status: 401, error: 'bad token' };
-  }
-  const deviceHash = hashDevice(deviceId);
-  if (deviceHash !== payload.dev) return { status: 403, error: 'device mismatch' };
-  const lic = await pgstore.getLicenseById(payload.sub);
-  if (!lic) return { status: 404, error: 'license not found' };
-  if (lic.revoked) return { status: 403, error: 'revoked' };
-  if (lic.expiresAt && lic.expiresAt < Date.now()) return { status: 403, error: 'expired' };
-  if (!await pgstore.isDeviceBound(lic.id, deviceHash)) {
-    return { status: 403, error: 'device not bound' };
-  }
-  return { lic, deviceHash };
+  return authenticateSignedDevice({
+    token,
+    deviceId,
+    publicKey: keys.publicKey,
+    verifyToken,
+    hashDevice,
+    store: pgstore,
+    requireFreshExp: true,
+  });
 }
 
 async function remoteFeatureDeviceResponse(res, token, deviceId) {
@@ -376,48 +370,45 @@ async function handle(req, res) {
 
   if (route === 'POST /refresh') {
     const b = await readBody(req);
-    const payload = verifyToken(b.token, keys.publicKey);
-    if (!payload) return json(res, 401, { error: 'bad token' });
-    if (!b.device_id || hashDevice(b.device_id) !== payload.dev) {
-      return json(res, 403, { error: 'device mismatch' });
-    }
-    const lic = await pgstore.getLicenseById(payload.sub);
-    if (!lic || lic.revoked) return json(res, 403, { error: 'revoked' });
-    const now = Date.now();
-    if (lic.expiresAt && lic.expiresAt < now) return json(res, 403, { error: 'expired' });
-    await pgstore.updateLastSeen(lic.id, payload.dev);
-    await pgstore.logActivity('refresh', 'license=' + payload.sub);
-    return json(res, 200, { token: issueToken(lic, payload.dev), plan: lic.plan, features: lic.features });
+    const auth = await authenticateSignedDevice({
+      token: b.token,
+      deviceId: b.device_id,
+      publicKey: keys.publicKey,
+      verifyToken,
+      hashDevice,
+      store: pgstore,
+      requireFreshExp: false,
+    });
+    if (auth.error) return json(res, auth.status, { error: auth.error });
+    await pgstore.updateLastSeen(auth.lic.id, auth.deviceHash);
+    await pgstore.logActivity('refresh', 'license=' + auth.lic.id);
+    return json(res, 200, {
+      token: issueToken(auth.lic, auth.deviceHash),
+      plan: auth.lic.plan,
+      features: auth.lic.features,
+    });
   }
 
   if (route === 'POST /telemetry/diagnostics') {
     const input = validateDiagnostics(await readBody(req, 16384));
-    let payload = null;
-    try { payload = verifyToken(input.token, keys.publicKey); } catch {}
-    if (!payload || typeof payload.sub !== 'string' || typeof payload.dev !== 'string'
-        || !Number.isSafeInteger(payload.exp) || payload.exp <= Date.now()) {
-      return json(res, 401, { error: 'bad token' });
-    }
-    const deviceHash = hashDevice(input.deviceId);
-    if (deviceHash !== payload.dev) {
-      return json(res, 403, { error: 'device mismatch' });
-    }
-    const lic = await pgstore.getLicenseById(payload.sub);
-    if (!lic || lic.revoked) return json(res, 403, { error: 'revoked' });
-    if (lic.expiresAt && lic.expiresAt < Date.now()) {
-      return json(res, 403, { error: 'expired' });
-    }
-    if (!await pgstore.isDeviceBound(lic.id, deviceHash)) {
-      return json(res, 403, { error: 'device not bound' });
-    }
+    const auth = await authenticateSignedDevice({
+      token: input.token,
+      deviceId: input.deviceId,
+      publicKey: keys.publicKey,
+      verifyToken,
+      hashDevice,
+      store: pgstore,
+      requireFreshExp: true,
+    });
+    if (auth.error) return json(res, auth.status, { error: auth.error });
 
     // إعادة التنظيف مع أسرار هذا الطلب تمنع وصولها حتى لو أرسلها عميل معدّل.
     const events = input.events.map(event => ({
       ...event,
-      detail: cleanDetail(event.detail, [input.token, input.deviceId, deviceHash]),
+      detail: cleanDetail(event.detail, [input.token, input.deviceId, auth.deviceHash]),
     }));
-    const inserted = await pgstore.recordDiagnostics(lic.id, deviceHash, events);
-    await pgstore.updateLastSeen(lic.id, deviceHash);
+    const inserted = await pgstore.recordDiagnostics(auth.lic.id, auth.deviceHash, events);
+    await pgstore.updateLastSeen(auth.lic.id, auth.deviceHash);
     res.setHeader('Cache-Control', 'no-store');
     return json(res, 200, {
       ok: true, accepted: inserted, duplicates: events.length - inserted,
@@ -426,38 +417,35 @@ async function handle(req, res) {
 
   if (route === 'POST /telemetry/heartbeat') {
     const input = validateHeartbeatBody(await readBody(req));
-    const payload = verifyToken(input.token, keys.publicKey);
-    if (!payload || typeof payload.sub !== 'string') {
-      return json(res, 401, { error: 'bad token' });
-    }
-    const deviceHash = hashDevice(input.deviceId);
-    if (deviceHash !== payload.dev) {
-      return json(res, 403, { error: 'device mismatch' });
-    }
-    const signedLicExp = Number(payload.licExp || 0);
+    const auth = await authenticateSignedDevice({
+      token: input.token,
+      deviceId: input.deviceId,
+      publicKey: keys.publicKey,
+      verifyToken,
+      hashDevice,
+      store: pgstore,
+      requireFreshExp: true,
+    });
+    if (auth.error) return json(res, auth.status, { error: auth.error });
+    const signedLicExp = Number(auth.payload.licExp || 0);
     if (!Number.isSafeInteger(signedLicExp) || signedLicExp < 0
         || signedLicExp !== input.licenseExp) {
       return json(res, 400, { error: 'license_exp mismatch' });
     }
-    const lic = await pgstore.getLicenseById(payload.sub);
-    if (!lic) return json(res, 404, { error: 'license not found' });
-    if (lic.revoked) return json(res, 403, { error: 'revoked' });
-    if (lic.expiresAt && lic.expiresAt < Date.now()) {
-      return json(res, 403, { error: 'expired' });
-    }
-    await pgstore.upsertHeartbeat(lic.id, deviceHash, {
+    await pgstore.upsertHeartbeat(auth.lic.id, auth.deviceHash, {
       appVersion: input.appVersion,
       sanedVersion: input.sanedVersion,
       licExp: signedLicExp,
       features: input.features,
       hooksCaptured: input.hooksCaptured,
     });
+    await pgstore.updateLastSeen(auth.lic.id, auth.deviceHash);
     return json(res, 200, {
       ok: true,
-      plan: lic.plan,
-      license_exp: lic.expiresAt || 0,
-      features: Array.isArray(lic.features)
-        ? lic.features.filter((feature) => typeof feature === 'string')
+      plan: auth.lic.plan,
+      license_exp: auth.lic.expiresAt || 0,
+      features: Array.isArray(auth.lic.features)
+        ? auth.lic.features.filter((feature) => typeof feature === 'string')
         : [],
     });
   }
@@ -487,18 +475,18 @@ async function handle(req, res) {
 
   if (route === 'POST /telemetry/order') {
     const input = validateOrderTelemetry(await readBody(req, 8192));
-    const payload = verifyToken(input.token, keys.publicKey);
-    if (!payload || typeof payload.sub !== 'string') {
-      return json(res, 401, { error: 'bad token' });
-    }
-    const deviceHash = hashDevice(input.device_id);
-    if (deviceHash !== payload.dev) return json(res, 403, { error: 'device mismatch' });
-    const lic = await pgstore.getLicenseById(payload.sub);
-    if (!lic) return json(res, 404, { error: 'license not found' });
-    if (lic.revoked) return json(res, 403, { error: 'revoked' });
-    if (lic.expiresAt && lic.expiresAt < Date.now()) return json(res, 403, { error: 'expired' });
+    const auth = await authenticateSignedDevice({
+      token: input.token,
+      deviceId: input.device_id,
+      publicKey: keys.publicKey,
+      verifyToken,
+      hashDevice,
+      store: pgstore,
+      requireFreshExp: true,
+    });
+    if (auth.error) return json(res, auth.status, { error: auth.error });
     // لا يُحفظ device_id الخام ولا التوكن؛ request_id_hash وحده يمثل الطلب.
-    await pgstore.insertOrderTelemetry(lic.id, deviceHash, input);
+    await pgstore.insertOrderTelemetry(auth.lic.id, auth.deviceHash, input);
     res.setHeader('Cache-Control', 'no-store');
     return json(res, 202, { ok: true });
   }
@@ -600,18 +588,27 @@ async function handle(req, res) {
 
     if (route === 'POST /admin/licenses') {
       const b = await readBody(req);
+      const result = validateLicenseCreate(b);
+      if (!result.ok) return json(res, 400, { error: result.error });
+      const v = result.value;
       const lic = {
         id: crypto.randomUUID(),
-        key: randomKey(b.prefix || 'SND'),
-        plan: String(b.plan || 'basic'),
-        features: Array.isArray(b.features) ? b.features : [],
-        maxDevices: Number(b.max_devices || 1),
-        durationDays: Number(b.duration_days || 30),
-        createdAt: Date.now(),
-        expiresAt: b.duration_days === 0 ? null : Date.now() + Number(b.duration_days || 30) * 86400000,
-        note: String(b.note || ''),
+        key: randomKey(v.prefix),
+        plan: v.plan,
+        features: v.features,
+        maxDevices: v.maxDevices,
+        durationDays: v.durationDays,
+        createdAt: v.createdAt,
+        expiresAt: v.expiresAt,
+        note: v.note,
       };
       await pgstore.saveLicense(lic);
+      if (v.deviceId) {
+        const dh = hashDevice(v.deviceId);
+        await pgstore.upsertActivation(lic.id, dh, ('ID:' + v.deviceId).slice(0, 120));
+        await pgstore.logActivity('create', 'plan=' + lic.plan + ';bound_id=' + v.deviceId);
+        return json(res, 201, { ...lic, boundDeviceId: v.deviceId });
+      }
       await pgstore.logActivity('create', 'plan=' + lic.plan);
       return json(res, 201, lic);
     }

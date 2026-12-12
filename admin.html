@@ -144,6 +144,10 @@
   .log-item .k.delete { color:var(--danger); }
   .log-item .k.undevice { color:var(--warn); }
   .log-item .k.edit { color:var(--blue); }
+  .log-item .k.duplicate { color:var(--purple); }
+  .log-item .k.remote_feature { color:var(--warn); }
+  .log-item .k.release_update { color:var(--acc); }
+  .log-item .k.admin_token_rotate { color:var(--danger); }
   .log-item .d { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .log-item .cnt { background:var(--purple); color:#fff; border-radius:10px; padding:1px 8px; font-size:11px; font-weight:700; direction:ltr; }
   .rel { color:var(--blue); font-size:11px; }
@@ -201,6 +205,13 @@
   #m-telemetry .telemetry-detail-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 18px; }
   #m-telemetry .telemetry-detail-grid > div { min-width:0; overflow-wrap:anywhere; }
   #m-telemetry .telemetry-detail-grid .wide { grid-column:1/-1; }
+  #m-telemetry .rf-form { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px; align-items:end; }
+  #m-telemetry .rf-field { display:grid; gap:6px; min-width:0; }
+  #m-telemetry .rf-field > span { color:var(--muted); font-size:12px; }
+  #m-telemetry .diag-type { font-weight:700; font-size:12px; }
+  #m-telemetry .diag-type.error { color:var(--danger); }
+  #m-telemetry .diag-type.install { color:var(--blue); }
+  #m-telemetry .diag-type.health { color:var(--acc); }
   @media (max-width:520px) { #m-telemetry .telemetry-detail-grid { grid-template-columns:1fr; } }
 
   /* الجوال: إبقاء المحتوى داخل الشاشة مع تمرير الجداول والتبويبات فقط */
@@ -328,6 +339,7 @@
       <label class="ck"><input type="checkbox" id="unlimited"> دائم (بلا انتهاء)</label>
       <input id="devices" type="number" value="1" min="1" style="width:90px" title="عدد الأجهزة المسموح بها">
       <input id="features" class="grow" placeholder="الميزات (مفصولة بفواصل): accept,reject,speech">
+      <input id="bind-device-id" class="ltr" dir="ltr" style="min-width:190px" placeholder="معرّف جهاز العميل (اعتماد مسبق)">
       <input id="note" class="grow" placeholder="ملاحظة (اسم العميل...)">
       <button class="ok" onclick="createLicense()">إنشاء المفتاح</button>
     </div>
@@ -430,6 +442,10 @@
         <option value="delete">حذف</option>
         <option value="undevice">فك جهاز</option>
         <option value="edit">تعديل</option>
+        <option value="duplicate">تكرار</option>
+        <option value="remote_feature">تحكم عن بُعد</option>
+        <option value="release_update">تحديث إصدار</option>
+        <option value="admin_token_rotate">تدوير رمز الإدارة</option>
       </select>
       <select id="log-range" onchange="renderLog()">
         <option value="">كل الوقت</option>
@@ -545,6 +561,118 @@
     </div>
     <div id="telemetry-detail-body" class="telemetry-detail-grid" style="margin-top:12px"></div>
   </section>
+
+  <section class="card" id="remote-features-card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">التحكم بالميزات عن بُعد <span class="muted">(الغياب = معطّل افتراضياً، وتخصيص الجهاز يتقدم على العام)</span></h2>
+      <button type="button" class="ghost sm" id="rf-refresh">🔄 تحديث</button>
+    </div>
+    <div class="rf-form" style="margin-top:12px">
+      <label class="rf-field">
+        <span>الترخيص</span>
+        <select id="rf-license"></select>
+      </label>
+      <label class="rf-field">
+        <span>بصمة الجهاز (اختياري — اتركه فارغاً للتعميم)</span>
+        <input id="rf-device-hash" class="ltr" dir="ltr" placeholder="64 hex chars (optional)">
+      </label>
+      <label class="rf-field">
+        <span>الميزة</span>
+        <select id="rf-feature">
+          <option value="accept">accept (قبول تلقائي)</option>
+          <option value="reject">reject (رفض تلقائي)</option>
+          <option value="menu">menu (قائمة الصوت)</option>
+          <option value="spoof">spoof (تغيير المعرّف)</option>
+        </select>
+      </label>
+      <label class="ck" style="min-height:40px">
+        <input id="rf-enabled" type="checkbox"> تفعيل الميزة
+      </label>
+      <div>
+        <button type="button" class="primary" id="rf-save">حفظ السياسة</button>
+      </div>
+    </div>
+    <div id="rf-state" class="telemetry-state" style="margin-top:8px"></div>
+    <div class="table-scroll" style="margin-top:8px">
+      <table>
+        <thead><tr><th>الترخيص</th><th>النطاق / البصمة</th><th>الميزة</th><th>الحالة</th><th>آخر تحديث</th><th>إجراء سريع</th></tr></thead>
+        <tbody id="rf-rows"><tr><td colspan="6" class="muted">جارٍ تحميل السياسات…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="order-telemetry-card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">ملخص قياس الطلبات <span class="muted">(تجميع مجهّل بلا معرّفات أو إحداثيات)</span></h2>
+      <div class="row">
+        <select id="ot-license" aria-label="ترخيص قياس الطلبات"><option value="">كل التراخيص</option></select>
+        <select id="ot-days" aria-label="فترة القياس">
+          <option value="1">اليوم</option>
+          <option value="7" selected>7 أيام</option>
+          <option value="30">30 يوماً</option>
+          <option value="90">90 يوماً</option>
+        </select>
+        <button type="button" class="ghost sm" id="ot-refresh">🔄 تحديث</button>
+      </div>
+    </div>
+    <div class="stats" style="margin-top:12px">
+      <div class="stat bl"><div class="v" id="ot-total">–</div><div class="l">إجمالي القرارات</div></div>
+      <div class="stat acc"><div class="v" id="ot-last24">–</div><div class="l">آخر 24 ساعة</div></div>
+      <div class="stat"><div class="v" id="ot-avg-price">–</div><div class="l">متوسط السعر</div></div>
+      <div class="stat"><div class="v" id="ot-avg-trip">–</div><div class="l">متوسط الرحلة (كم)</div></div>
+      <div class="stat"><div class="v" id="ot-avg-pickup">–</div><div class="l">متوسط الاستلام (كم)</div></div>
+    </div>
+    <div id="ot-breakdown" class="muted" style="margin-top:12px">جارٍ تحميل ملخص الطلبات…</div>
+  </section>
+
+  <section class="card" id="diagnostics-card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">أحدث تشخيصات الأجهزة (<span id="diag-count">–</span>)</h2>
+      <button type="button" class="ghost sm" id="diag-refresh">🔄 تحديث</button>
+    </div>
+    <div class="table-scroll" style="margin-top:10px">
+      <table>
+        <thead><tr><th>الوقت</th><th>الجهاز</th><th>النوع</th><th>الرمز</th><th>التفاصيل المنقّاة</th></tr></thead>
+        <tbody id="diag-rows"><tr><td colspan="5" class="muted">جارٍ تحميل التشخيصات…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="release-card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">بوابة التحديث وإدارة الإصدار (<code class="ltr">net.jahez.lsposed</code>)</h2>
+      <button type="button" class="ghost sm" id="rel-refresh">🔄 تحديث</button>
+    </div>
+    <div class="rf-form" style="margin-top:12px">
+      <label class="rf-field">
+        <span>أحدث إصدار (latest_version)</span>
+        <input id="rel-version" class="ltr" dir="ltr" placeholder="0.1.0">
+      </label>
+      <label class="rf-field">
+        <span>رقم الإصدار (latest_code)</span>
+        <input id="rel-code" type="number" min="1" step="1">
+      </label>
+      <label class="rf-field">
+        <span>أدنى إصدار مدعوم (minimum_supported_code)</span>
+        <input id="rel-min-code" type="number" min="1" step="1">
+      </label>
+      <label class="ck" style="min-height:40px">
+        <input id="rel-required" type="checkbox"> تحديث إلزامي (required)
+      </label>
+      <label class="rf-field" style="grid-column:1 / -1">
+        <span>رابط صفحة التنزيل (HTTPS)</span>
+        <input id="rel-url" class="ltr" dir="ltr" placeholder="https://github.com/...">
+      </label>
+      <label class="rf-field" style="grid-column:1 / -1">
+        <span>ملاحظات الإصدار بالعربية</span>
+        <textarea id="rel-notes" rows="2" maxlength="4000"></textarea>
+      </label>
+      <div>
+        <button type="button" class="ok" id="rel-save">حفظ إعداد الإصدار</button>
+      </div>
+    </div>
+    <div id="rel-state" class="telemetry-state" style="margin-top:8px"></div>
+  </section>
 </main>
 
 <!-- devices modal -->
@@ -637,6 +765,8 @@ function fmtRel(ts) {
 const KIND_LABEL = {
   activate: 'تفعيل', refresh: 'تجديد', create: 'إنشاء', revoke: 'إلغاء',
   unrevoke: 'استعادة', delete: 'حذف', undevice: 'فك جهاز', edit: 'تعديل',
+  duplicate: 'تكرار', remote_feature: 'تحكم عن بُعد',
+  release_update: 'تحديث إصدار', admin_token_rotate: 'تدوير رمز الإدارة',
 };
 const KIND_KNOWN = Object.keys(KIND_LABEL);
 
@@ -959,19 +1089,23 @@ function renderLic() {
 async function createLicense() {
   const unlimited = $('unlimited').checked;
   const days = unlimited ? 0 : Number($('days').value);
+  const bindId = $('bind-device-id').value.trim();
+  const payload = {
+    plan: $('plan').value,
+    duration_days: days,
+    max_devices: Number($('devices').value),
+    features: $('features').value.split(',').map(s => s.trim()).filter(Boolean),
+    note: $('note').value,
+  };
+  if (bindId) payload.device_id = bindId;
   try {
     const l = await api('/admin/licenses', {
       method: 'POST',
-      body: JSON.stringify({
-        plan: $('plan').value,
-        duration_days: days,
-        max_devices: Number($('devices').value),
-        features: $('features').value.split(',').map(s => s.trim()).filter(Boolean),
-        note: $('note').value,
-      }),
+      body: JSON.stringify(payload),
     });
-    toast('تم إنشاء: ' + l.key);
+    toast(bindId ? ('تم اعتماد المعرّف وإنشاء: ' + l.key) : ('تم إنشاء: ' + l.key));
     $('note').value = '';
+    $('bind-device-id').value = '';
     loadAll();
     // نسخ المفتاح للحافظة
     if (navigator.clipboard) navigator.clipboard.writeText(l.key).catch(() => {});
@@ -1317,7 +1451,11 @@ async function showDevices(id) {
             <div><code>${esc(a.device_hash.slice(0, 24))}…</code></div>
             <div class="muted">آخر اتصال: <span class="ltr">${fmt(a.last_seen || a.activated_at)}</span> (${fmtRel(a.last_seen || a.activated_at)})</div>
           </div>
-          <button class="warn sm" onclick="unbind('${id}','${a.device_hash}');closeModal()">فك</button>`;
+          <button type="button" class="warn sm modal-unbind-btn">فك</button>`;
+        div.querySelector('.modal-unbind-btn').addEventListener('click', () => {
+          unbind(id, a.device_hash);
+          closeModal();
+        });
         c.appendChild(div);
       }
     }
@@ -1707,7 +1845,193 @@ async function loadTelemetry() {
     state.textContent = 'تم التحديث ' + fmt(Date.now()) + ' · إجمالي الأجهزة: ' + allTelemetry.length;
   }
   refresh.disabled = false;
+  loadWaveExtras();
 }
+
+function syncTelemetryLicenseSelects() {
+  const rfSel = $('rf-license');
+  const otSel = $('ot-license');
+  if (rfSel) {
+    const prev = rfSel.value;
+    rfSel.innerHTML = allLic.length
+      ? allLic.map(l => `<option value="${esc(l.id)}">${esc(l.key)} (${esc(l.plan)}${l.note ? ' — ' + esc(l.note) : ''})</option>`).join('')
+      : '<option value="">لا توجد تراخيص</option>';
+    if (prev && allLic.some(l => l.id === prev)) rfSel.value = prev;
+  }
+  if (otSel) {
+    const prev = otSel.value;
+    otSel.innerHTML = '<option value="">كل التراخيص</option>'
+      + allLic.map(l => `<option value="${esc(l.id)}">${esc(l.key)}</option>`).join('');
+    if (prev && allLic.some(l => l.id === prev)) otSel.value = prev;
+  }
+}
+
+async function loadRemoteFeatures() {
+  const rowsEl = $('rf-rows');
+  const stateEl = $('rf-state');
+  syncTelemetryLicenseSelects();
+  if (!token()) return;
+  try {
+    const list = await api('/admin/remote-features?all=1');
+    if (!Array.isArray(list) || !list.length) {
+      rowsEl.innerHTML = '<tr><td colspan="6" class="muted">لا توجد سياسات مضافة بعد (كل الميزات معطّلة افتراضياً).</td></tr>';
+      return;
+    }
+    rowsEl.innerHTML = '';
+    for (const r of list) {
+      const lic = allLic.find(l => l.id === r.license_id);
+      const licLabel = lic ? lic.key : (String(r.license_id || '').slice(0, 8) + '…');
+      const scopeLabel = r.device_hash ? maskDeviceHash(r.device_hash) : 'عام (كل أجهزة الترخيص)';
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><code class="ltr">${esc(licLabel)}</code></td>
+        <td>${r.device_hash ? `<code class="ltr">${esc(scopeLabel)}</code>` : esc(scopeLabel)}</td>
+        <td><code class="ltr">${esc(r.feature)}</code></td>
+        <td><span class="${r.enabled ? 'active' : 'revoked'}">${r.enabled ? 'مفعّل' : 'معطّل'}</span></td>
+        <td><span class="ltr">${esc(fmt(r.updated_at))}</span></td>
+        <td><button type="button" class="${r.enabled ? 'warn' : 'ok'} sm rf-toggle-btn">${r.enabled ? 'تعطيل' : 'تفعيل'}</button></td>`;
+      tr.querySelector('.rf-toggle-btn').addEventListener('click', () =>
+        updateRemoteFeatureControl(r.license_id, r.device_hash || null, r.feature, !r.enabled));
+      rowsEl.appendChild(tr);
+    }
+    stateEl.textContent = '';
+    stateEl.className = 'telemetry-state';
+  } catch (e) {
+    if (e.message !== '401') {
+      stateEl.textContent = 'تعذر تحميل سياسات الميزات: ' + e.message;
+      stateEl.className = 'telemetry-state error';
+    }
+  }
+}
+
+async function updateRemoteFeatureControl(licenseId, deviceHash, feature, enabled) {
+  const stateEl = $('rf-state');
+  if (!licenseId) {
+    stateEl.textContent = 'اختر ترخيصاً أولاً.';
+    stateEl.className = 'telemetry-state error';
+    return;
+  }
+  const payload = { license_id: licenseId, feature, enabled: !!enabled };
+  if (deviceHash) payload.device_hash = deviceHash;
+  try {
+    await api('/admin/remote-features', { method: 'POST', body: JSON.stringify(payload) });
+    toast('تم حفظ سياسة ' + feature);
+    await loadRemoteFeatures();
+  } catch (e) {
+    stateEl.textContent = 'فشل الحفظ: ' + e.message;
+    stateEl.className = 'telemetry-state error';
+  }
+}
+
+async function loadOrderTelemetrySummary() {
+  const licId = $('ot-license') ? $('ot-license').value : '';
+  const days = $('ot-days') ? Number($('ot-days').value || 7) : 7;
+  const qs = new URLSearchParams({ days: String(days) });
+  if (licId) qs.set('license_id', licId);
+  try {
+    const s = await api('/admin/order-telemetry/summary?' + qs.toString());
+    $('ot-total').textContent = Number(s.total) || 0;
+    $('ot-last24').textContent = Number(s.last_24h) || 0;
+    $('ot-avg-price').textContent = s.avg_delivery_price == null ? '—' : Number(s.avg_delivery_price).toFixed(2);
+    $('ot-avg-trip').textContent = s.avg_trip_km == null ? '—' : Number(s.avg_trip_km).toFixed(2);
+    $('ot-avg-pickup').textContent = s.avg_pickup_km == null ? '—' : Number(s.avg_pickup_km).toFixed(2);
+    const dirs = (Array.isArray(s.by_direction) ? s.by_direction : [])
+      .map(d => `${d.direction}: ${d.total}`).join(' · ') || 'لا قرارات مسجلة بعد';
+    const reasons = (Array.isArray(s.by_reason) ? s.by_reason : []).slice(0, 5)
+      .map(r => `${r.direction}/${r.filter_reason}: ${r.total}`).join(' · ');
+    const codes = (Array.isArray(s.by_http_code) ? s.by_http_code : []).slice(0, 5)
+      .map(c => `${c.direction} HTTP ${c.http_code}: ${c.total}`).join(' · ');
+    $('ot-breakdown').textContent = 'الاتجاهات: ' + dirs
+      + (reasons ? ' | الأسباب: ' + reasons : '')
+      + (codes ? ' | الأكواد: ' + codes : '');
+  } catch (e) {
+    if (e.message !== '401') $('ot-breakdown').textContent = 'تعذر تحميل ملخص الطلبات: ' + e.message;
+  }
+}
+
+async function loadDiagnosticsFeed() {
+  const rowsEl = $('diag-rows');
+  try {
+    const list = await api('/admin/diagnostics');
+    const items = Array.isArray(list) ? list : [];
+    $('diag-count').textContent = items.length;
+    if (!items.length) {
+      rowsEl.innerHTML = '<tr><td colspan="5" class="muted">لا توجد أحداث تشخيص مسجلة بعد.</td></tr>';
+      return;
+    }
+    rowsEl.innerHTML = items.slice(0, 50).map(item => `
+      <tr>
+        <td><span class="ltr">${esc(fmt(item.ts))}</span><br><span class="rel">${esc(fmtRel(item.ts))}</span></td>
+        <td><code class="ltr">${esc(maskDeviceHash(item.device_hash || ''))}</code></td>
+        <td><span class="diag-type ${esc(item.type)}">${esc(item.type || '')}</span></td>
+        <td><code class="ltr">${esc(item.code || '')}</code></td>
+        <td dir="auto">${esc(item.detail || '—')}</td>
+      </tr>`).join('');
+  } catch (e) {
+    if (e.message !== '401') rowsEl.innerHTML = `<tr><td colspan="5" class="muted">تعذر تحميل التشخيصات: ${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function loadReleaseConfig() {
+  const stateEl = $('rel-state');
+  try {
+    const r = await api('/admin/release');
+    $('rel-version').value = r.latest_version || '0.1.0';
+    $('rel-code').value = Number(r.latest_code) || 1;
+    $('rel-min-code').value = Number(r.minimum_supported_code) || 1;
+    $('rel-required').checked = r.required === true;
+    $('rel-url').value = r.download_url || '';
+    $('rel-notes').value = r.release_notes_ar || '';
+    stateEl.textContent = r.updated_at ? ('آخر تحديث: ' + fmt(r.updated_at)) : 'القيم الافتراضية من قاعدة البيانات.';
+    stateEl.className = 'telemetry-state';
+  } catch (e) {
+    if (e.message !== '401') {
+      stateEl.textContent = 'تعذر تحميل إعداد الإصدار: ' + e.message;
+      stateEl.className = 'telemetry-state error';
+    }
+  }
+}
+
+async function saveReleaseConfig() {
+  const stateEl = $('rel-state');
+  const body = {
+    latest_version: $('rel-version').value.trim(),
+    latest_code: Number($('rel-code').value),
+    minimum_supported_code: Number($('rel-min-code').value),
+    required: $('rel-required').checked,
+    download_url: $('rel-url').value.trim(),
+    release_notes_ar: $('rel-notes').value,
+  };
+  try {
+    const res = await api('/admin/release', { method: 'POST', body: JSON.stringify(body) });
+    toast('تم تحديث بوابة الإصدار');
+    stateEl.textContent = 'تم الحفظ · ' + fmt(res.updated_at || Date.now());
+    stateEl.className = 'telemetry-state';
+  } catch (e) {
+    stateEl.textContent = 'فشل الحفظ: ' + e.message;
+    stateEl.className = 'telemetry-state error';
+  }
+}
+
+function loadWaveExtras() {
+  if (!token()) return;
+  loadRemoteFeatures();
+  loadOrderTelemetrySummary();
+  loadDiagnosticsFeed();
+  loadReleaseConfig();
+}
+
+$('rf-refresh').addEventListener('click', loadRemoteFeatures);
+$('rf-save').addEventListener('click', () => {
+  const hash = $('rf-device-hash').value.trim();
+  updateRemoteFeatureControl($('rf-license').value, hash || null, $('rf-feature').value, $('rf-enabled').checked);
+});
+$('ot-refresh').addEventListener('click', loadOrderTelemetrySummary);
+$('ot-license').addEventListener('change', loadOrderTelemetrySummary);
+$('ot-days').addEventListener('change', loadOrderTelemetrySummary);
+$('diag-refresh').addEventListener('click', loadDiagnosticsFeed);
+$('rel-refresh').addEventListener('click', loadReleaseConfig);
+$('rel-save').addEventListener('click', saveReleaseConfig);
 
 $('telemetry-refresh').addEventListener('click', loadTelemetry);
 $('telemetry-search').addEventListener('input', renderTelemetry);

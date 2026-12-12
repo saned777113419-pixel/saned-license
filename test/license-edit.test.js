@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validateLicenseEdit } = require('../src/license-edit');
+const { validateLicenseEdit, validateLicenseCreate } = require('../src/license-edit');
 
 test('تعديل ملاحظة فقط ينتج رقعة جزئية بلا أي حقل آخر', () => {
   const result = validateLicenseEdit({ note: 'ملاحظة محدثة' });
@@ -49,5 +49,26 @@ test('يرفض الخطط والأنواع والقيم غير الصالحة', 
     { duration_days: 0, expires_at: 1893456000000 },
   ]) {
     assert.equal(validateLicenseEdit(body).ok, false, JSON.stringify(body));
+  }
+});
+
+test('إنشاء ترخيص يحافظ على duration_days=0 كدائم ويدعم التحقق', () => {
+  const now = 1700000000000;
+  const perpetual = validateLicenseCreate({ plan: 'pro', duration_days: 0, max_devices: 2, note: 'عميل' }, now);
+  assert.equal(perpetual.ok, true);
+  assert.equal(perpetual.value.durationDays, 0);
+  assert.equal(perpetual.value.expiresAt, null);
+  assert.equal(perpetual.value.maxDevices, 2);
+
+  const timed = validateLicenseCreate({}, now);
+  assert.equal(timed.ok, true);
+  assert.equal(timed.value.durationDays, 30);
+  assert.equal(timed.value.expiresAt, now + 30 * 86400000);
+
+  for (const bad of [
+    null, [], { unknown: 1 }, { plan: 'gold' }, { duration_days: -1 },
+    { max_devices: 0 }, { prefix: 'bad prefix!' }, { features: [''] },
+  ]) {
+    assert.equal(validateLicenseCreate(bad, now).ok, false);
   }
 });
